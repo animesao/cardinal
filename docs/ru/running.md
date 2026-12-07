@@ -80,22 +80,8 @@ curl -fL -o "$FILE" "https://github.com/animesao/cardinal/releases/download/$TAG
 sudo apt install "./$FILE"
 ```
 
-**Snap-пакет (из GitHub Releases):**
-
-Snap-пакеты собираются для каждого релиза и прикладываются к GitHub Releases,
-но автоматически в Snap Store не загружаются. Скачайте и установите версионный
-asset `.snap` напрямую:
-
-```bash
-TAG="$(curl -fsSL https://api.github.com/repos/animesao/cardinal/releases/latest | sed -n 's/.*"tag_name": "\([^"\]*\)".*/\1/p')"
-test -n "$TAG" || { echo "Не удалось определить последний релиз" >&2; exit 1; }
-FILE="cardinal-${TAG#v}-linux-amd64.snap"
-curl -fL -o "$FILE" "https://github.com/animesao/cardinal/releases/download/$TAG/$FILE"
-sudo snap install --dangerous --classic "$FILE"
-```
-
-На ARM64 используйте суффикс `arm64`. Snap использует classic confinement,
-потому что cardinal требует namespace, mount, cgroup и сетевые возможности хоста.
+**Snap-пакет:** пока не публикуется. Соберите его из репозитория по инструкции
+[установка через Snap](install-snap.md).
 
 **Ручная установка бинарника:**
 

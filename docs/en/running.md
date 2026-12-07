@@ -80,22 +80,8 @@ curl -fL -o "$FILE" "https://github.com/animesao/cardinal/releases/download/$TAG
 sudo apt install "./$FILE"
 ```
 
-**Snap package (from GitHub Releases):**
-
-Snap packages are built for every release and attached to GitHub Releases; they
-are not uploaded automatically to the Snap Store. Download and install the
-versioned `.snap` asset directly:
-
-```bash
-TAG="$(curl -fsSL https://api.github.com/repos/animesao/cardinal/releases/latest | sed -n 's/.*"tag_name": "\([^"\]*\)".*/\1/p')"
-test -n "$TAG" || { echo "Could not determine the latest release" >&2; exit 1; }
-FILE="cardinal-${TAG#v}-linux-amd64.snap"
-curl -fL -o "$FILE" "https://github.com/animesao/cardinal/releases/download/$TAG/$FILE"
-sudo snap install --dangerous --classic "$FILE"
-```
-
-Use the `arm64` suffix on ARM64 hosts. The Snap uses classic confinement
-because cardinal needs host namespace, mount, cgroup, and networking capabilities.
+**Snap package:** not published yet. Build it from the repository as described in
+[Snap install](install-snap.md).
 
 **Manual binary install:**
 

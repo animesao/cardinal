@@ -1,4 +1,4 @@
-name: cardinal
+name: cardinal-cli
 base: core22
 adopt-info: cardinal
 summary: Lightweight container runtime
@@ -16,10 +16,8 @@ architectures:
     build-for: [arm64]
 
 apps:
-  cardinal:
+  cardinal-cli:
     command: bin/cardinal
-    aliases:
-      - cardinal
 
 parts:
   cardinal:
