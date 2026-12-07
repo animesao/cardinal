@@ -186,7 +186,7 @@ CHANGELOG="$ROOT/CHANGELOG.md"
 SYNC_CURRENT_RELEASE_AWK='
   /<!-- cardinal-current-release:start -->/ {
     print
-    print "> Current release: **v" version "**. Detailed release notes below are maintained manually."
+    print "> Version on this branch: **v" version "**. Release notes below are maintained manually; on `develop` this is the next version, not yet released."
     inside=1; next
   }
   /<!-- cardinal-current-release:end -->/ { print; inside=0; next }
