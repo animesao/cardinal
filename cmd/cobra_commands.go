@@ -356,6 +356,7 @@ Examples:
 	// (не через register), чтобы extractRemoteFlags не вырезал из аргументов
 	// целевой команды --host/--token.
 	allCommands = append(allCommands, newExecHelperCommand())
+	allCommands = append(allCommands, newBuildExecCommand())
 
 	for _, c := range allCommands {
 		if c.Use == "init" {

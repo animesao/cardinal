@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"cardinal/internal/container"
 	"cardinal/internal/image"
 )
 
@@ -44,7 +45,10 @@ func Rmi(args []string) {
 		name = "library/" + name
 	}
 
-	if err := image.RemoveImage(name, tag); err != nil {
+	err := image.RemoveImage(name, tag)
+	container.LogAuditEvent(container.AuditEventImageRemove, "", "", err == nil,
+		&container.AuditDetails{Image: name + ":" + tag}, err)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)
 	}

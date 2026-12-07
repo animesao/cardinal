@@ -3,7 +3,8 @@ set -e
 
 # Pinned release tag: never track a moving branch (a compromised or broken
 # main would otherwise flow straight into root on every VPS running this).
-CARDINAL_VERSION="${CARDINAL_VERSION:-v2.4.2}"
+CARDINAL_VERSION="${CARDINAL_VERSION:-v2.4.14}"
+CARDINAL_SOURCE_COMMIT="${CARDINAL_SOURCE_COMMIT:-}"
 
 echo "=== Updating cardinal CLI ($CARDINAL_VERSION) ==="
 cd /tmp
@@ -12,6 +13,8 @@ git clone --branch "$CARDINAL_VERSION" --depth 1 https://github.com/animesao/car
 cd cardinal-update
 # Fail closed if the tag does not resolve to a commit (typo, deleted tag).
 git rev-parse --verify "HEAD" >/dev/null
+[ -n "$CARDINAL_SOURCE_COMMIT" ] || { echo "CARDINAL_SOURCE_COMMIT (40 hex chars) is required" >&2; exit 1; }
+[ "$(git rev-parse HEAD)" = "$CARDINAL_SOURCE_COMMIT" ] || { echo "source commit mismatch" >&2; exit 1; }
 CGO_ENABLED=0 go build -ldflags="-s -w" -o cardinal .
 pkill -f "cardinal " 2>/dev/null || true
 cp cardinal /usr/local/bin/cardinal
@@ -23,6 +26,7 @@ echo "=== Updating cardinal-panel ==="
 cd /opt/cardinal-panel
 git fetch origin --tags
 git checkout "$CARDINAL_VERSION"
+[ "$(git rev-parse HEAD)" = "$CARDINAL_SOURCE_COMMIT" ] || { echo "panel source commit mismatch" >&2; exit 1; }
 cd /opt/cardinal-panel/server
 CGO_ENABLED=0 go build -ldflags="-s -w" -o /usr/local/bin/cardinal-server .
 

@@ -138,3 +138,72 @@ func TestSaveEncryptionKeyPermissions(t *testing.T) {
 		t.Fatalf("файл ключа доступен группе/остальным: %v", info.Mode().Perm())
 	}
 }
+
+func TestBackupStreamingRoundTripAndAuthentication(t *testing.T) {
+	enc, err := NewBackupEncryptor([]byte("streaming-test-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := make([]byte, 3*backupChunkSize+123)
+	for i := range plain {
+		plain[i] = byte(i*31 + 7)
+	}
+	var ciphertext bytes.Buffer
+	if err := enc.EncryptReader(bytes.NewReader(plain), &ciphertext); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(ciphertext.Bytes(), []byte(backupFormatV3)) {
+		t.Fatal("streaming format marker missing")
+	}
+	var output bytes.Buffer
+	if err := enc.DecryptReader(bytes.NewReader(ciphertext.Bytes()), &output); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(output.Bytes(), plain) {
+		t.Fatal("streaming round trip changed plaintext")
+	}
+
+	truncated := append([]byte(nil), ciphertext.Bytes()[:ciphertext.Len()-1]...)
+	output.Reset()
+	if err := enc.DecryptReader(bytes.NewReader(truncated), &output); err == nil {
+		t.Fatal("truncated authenticated stream was accepted")
+	}
+	tampered := append([]byte(nil), ciphertext.Bytes()...)
+	tampered[len(tampered)-20] ^= 1
+	output.Reset()
+	if err := enc.DecryptReader(bytes.NewReader(tampered), &output); err == nil {
+		t.Fatal("tampered authenticated stream was accepted")
+	}
+}
+
+func TestBackupFileStreamingRoundTrip(t *testing.T) {
+	enc, err := NewBackupEncryptor([]byte("file-streaming-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "backup.tar.gz.enc")
+	plain := bytes.Repeat([]byte("bounded-memory"), 20000)
+	if err := os.WriteFile(path, plain, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.EncryptFile(path); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("encrypted file is not private: %v", info.Mode())
+	}
+	if err := enc.DecryptFile(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatal("file round trip changed plaintext")
+	}
+}

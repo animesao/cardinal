@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"cardinal/internal/network"
 	"cardinal/internal/state"
 )
 
@@ -36,64 +37,67 @@ type Container struct {
 	PID       int    `json:"pid"`
 	// UnsharePID is the host PID of the `unshare --kill-child` wrapper that
 	// owns the container process tree. Killing it tears down the whole tree.
-	UnsharePID          int                `json:"unshare_pid,omitempty"`
-	MountNamespace      uint64             `json:"mount_namespace,omitempty"`
-	PIDNamespace        uint64             `json:"pid_namespace,omitempty"`
-	NetworkNamespace    uint64             `json:"network_namespace,omitempty"`
-	IPCNamespace        uint64             `json:"ipc_namespace,omitempty"`
-	UTSNamespace        uint64             `json:"uts_namespace,omitempty"`
-	Status              Status             `json:"status"`
-	Cmd                 []string           `json:"cmd"`
-	StartupScript       string             `json:"startup_script,omitempty"`
-	CreatedAt           time.Time          `json:"created_at"`
-	Ports               []PortMap          `json:"ports,omitempty"`
-	Volumes             []VolumeMount      `json:"volumes,omitempty"`
-	Env                 []string           `json:"env,omitempty"`
-	Hostname            string             `json:"hostname,omitempty"`
-	Restart             string             `json:"restart,omitempty"`
-	RestartDelay        string             `json:"restart_delay,omitempty"`
-	RestartMaxAttempts  int                `json:"restart_max_attempts,omitempty"`
-	RestartWindow       string             `json:"restart_window,omitempty"`
-	RestartAttempts     int                `json:"restart_attempts,omitempty"`
-	RestartWindowStart  time.Time          `json:"restart_window_start,omitempty"`
-	LastStartedAt       time.Time          `json:"last_started_at,omitempty"`
-	RestartBlocked      bool               `json:"restart_blocked,omitempty"`
-	AutoBackup          bool               `json:"auto_backup,omitempty"`
-	BackupInterval      string             `json:"backup_interval,omitempty"`
-	BackupRetention     int                `json:"backup_retention,omitempty"`
-	BackupDir           string             `json:"backup_dir,omitempty"`
-	LastBackupAt        time.Time          `json:"last_backup_at,omitempty"`
-	BackupNextAttemptAt time.Time          `json:"backup_next_attempt_at,omitempty"`
-	IP                  string             `json:"ip,omitempty"`
-	Detach              bool               `json:"detach,omitempty"`
-	Interactive         bool               `json:"interactive,omitempty"`
-	TTY                 bool               `json:"tty,omitempty"`
-	RemoveOnExit        bool               `json:"remove_on_exit,omitempty"`
-	StoppedByUser       bool               `json:"stopped_by_user,omitempty"`
-	LastExitAt          time.Time          `json:"last_exit_at,omitempty"`
-	MemoryLimit         int64              `json:"memory_limit,omitempty"`
-	CPUCount            float64            `json:"cpu_count,omitempty"`
-	DiskLimit           int64              `json:"disk_limit,omitempty"`
-	CgroupPath          string             `json:"cgroup_path,omitempty"`
-	WorkingDir          string             `json:"working_dir,omitempty"`
-	Healthcheck         *HealthcheckConfig `json:"healthcheck,omitempty"`
-	Labels              map[string]string  `json:"labels,omitempty"`
-	CapAdd              []string           `json:"cap_add,omitempty"`
-	CapDrop             []string           `json:"cap_drop,omitempty"`
-	User                string             `json:"user,omitempty"`
-	ReadonlyRootfs      bool               `json:"readonly_rootfs,omitempty"`
-	NoNewPrivileges     bool               `json:"no_new_privileges,omitempty"`
-	Sysctls             map[string]string  `json:"sysctls,omitempty"`
-	DNS                 []string           `json:"dns,omitempty"`
-	NetworkMode         string             `json:"network_mode,omitempty"`
-	NetworkIP           string             `json:"network_ip,omitempty"`
-	Entrypoint          string             `json:"entrypoint,omitempty"`
-	Ulimits             []Ulimit           `json:"ulimits,omitempty"`
-	SeccompProfile      string             `json:"seccomp_profile,omitempty"`  // Path to seccomp profile JSON
-	AppArmorProfile     string             `json:"apparmor_profile,omitempty"` // AppArmor profile name
-	Isolated            bool               `json:"isolated,omitempty"`         // Network isolation from other containers
-	EncryptedBackup     bool               `json:"encrypted_backup,omitempty"` // Encrypt backup archives
-	AuditLogging        bool               `json:"audit_logging,omitempty"`    // Enable audit logging
+	UnsharePID          int                    `json:"unshare_pid,omitempty"`
+	MountNamespace      uint64                 `json:"mount_namespace,omitempty"`
+	PIDNamespace        uint64                 `json:"pid_namespace,omitempty"`
+	NetworkNamespace    uint64                 `json:"network_namespace,omitempty"`
+	IPCNamespace        uint64                 `json:"ipc_namespace,omitempty"`
+	UTSNamespace        uint64                 `json:"uts_namespace,omitempty"`
+	Status              Status                 `json:"status"`
+	Cmd                 []string               `json:"cmd"`
+	StartupScript       string                 `json:"startup_script,omitempty"`
+	CreatedAt           time.Time              `json:"created_at"`
+	Ports               []PortMap              `json:"ports,omitempty"`
+	Volumes             []VolumeMount          `json:"volumes,omitempty"`
+	Env                 []string               `json:"env,omitempty"`
+	Hostname            string                 `json:"hostname,omitempty"`
+	Restart             string                 `json:"restart,omitempty"`
+	RestartDelay        string                 `json:"restart_delay,omitempty"`
+	RestartMaxAttempts  int                    `json:"restart_max_attempts,omitempty"`
+	RestartWindow       string                 `json:"restart_window,omitempty"`
+	RestartAttempts     int                    `json:"restart_attempts,omitempty"`
+	RestartWindowStart  time.Time              `json:"restart_window_start,omitempty"`
+	LastStartedAt       time.Time              `json:"last_started_at,omitempty"`
+	RestartBlocked      bool                   `json:"restart_blocked,omitempty"`
+	AutoBackup          bool                   `json:"auto_backup,omitempty"`
+	BackupInterval      string                 `json:"backup_interval,omitempty"`
+	BackupRetention     int                    `json:"backup_retention,omitempty"`
+	BackupDir           string                 `json:"backup_dir,omitempty"`
+	LastBackupAt        time.Time              `json:"last_backup_at,omitempty"`
+	BackupNextAttemptAt time.Time              `json:"backup_next_attempt_at,omitempty"`
+	IP                  string                 `json:"ip,omitempty"`
+	Detach              bool                   `json:"detach,omitempty"`
+	Interactive         bool                   `json:"interactive,omitempty"`
+	TTY                 bool                   `json:"tty,omitempty"`
+	RemoveOnExit        bool                   `json:"remove_on_exit,omitempty"`
+	StoppedByUser       bool                   `json:"stopped_by_user,omitempty"`
+	LastExitAt          time.Time              `json:"last_exit_at,omitempty"`
+	MemoryLimit         int64                  `json:"memory_limit,omitempty"`
+	CPUCount            float64                `json:"cpu_count,omitempty"`
+	DiskLimit           int64                  `json:"disk_limit,omitempty"`
+	CgroupPath          string                 `json:"cgroup_path,omitempty"`
+	WorkingDir          string                 `json:"working_dir,omitempty"`
+	Healthcheck         *HealthcheckConfig     `json:"healthcheck,omitempty"`
+	Labels              map[string]string      `json:"labels,omitempty"`
+	CapAdd              []string               `json:"cap_add,omitempty"`
+	CapDrop             []string               `json:"cap_drop,omitempty"`
+	AllowDangerousCaps  bool                   `json:"allow_dangerous_caps,omitempty"`
+	AllowRoot           bool                   `json:"allow_root,omitempty"`
+	User                string                 `json:"user,omitempty"`
+	ReadonlyRootfs      bool                   `json:"readonly_rootfs,omitempty"`
+	NoNewPrivileges     bool                   `json:"no_new_privileges,omitempty"`
+	Sysctls             map[string]string      `json:"sysctls,omitempty"`
+	DNS                 []string               `json:"dns,omitempty"`
+	NetworkMode         string                 `json:"network_mode,omitempty"`
+	NetworkIP           string                 `json:"network_ip,omitempty"`
+	Entrypoint          string                 `json:"entrypoint,omitempty"`
+	Ulimits             []Ulimit               `json:"ulimits,omitempty"`
+	SeccompProfile      string                 `json:"seccomp_profile,omitempty"`  // Path to seccomp profile JSON
+	AppArmorProfile     string                 `json:"apparmor_profile,omitempty"` // AppArmor profile name
+	Isolated            bool                   `json:"isolated,omitempty"`         // Network isolation from other containers
+	NetworkPolicy       *network.NetworkPolicy `json:"network_policy,omitempty"`   // Per-container firewall policy
+	EncryptedBackup     bool                   `json:"encrypted_backup,omitempty"` // Encrypt backup archives
+	AuditLogging        bool                   `json:"audit_logging,omitempty"`    // Enable audit logging
 
 	ConsoleServePID int           `json:"console_serve_pid,omitempty"`
 	PortForwardPIDs []int         `json:"port_forward_pids,omitempty"`
@@ -170,6 +174,8 @@ type CreateOpts struct {
 	Labels             map[string]string
 	CapAdd             []string
 	CapDrop            []string
+	AllowDangerousCaps bool
+	AllowRoot          bool
 	User               string
 	ReadonlyRootfs     bool
 	NoNewPrivileges    bool
@@ -179,11 +185,12 @@ type CreateOpts struct {
 	NetworkIP          string
 	Entrypoint         string
 	Ulimits            []Ulimit
-	SeccompProfile     string // Path to seccomp profile JSON
-	AppArmorProfile    string // AppArmor profile name
-	Isolated           bool   // Network isolation from other containers
-	EncryptedBackup    bool   // Encrypt backup archives
-	AuditLogging       bool   // Enable audit logging
+	SeccompProfile     string                 // Path to seccomp profile JSON
+	AppArmorProfile    string                 // AppArmor profile name
+	Isolated           bool                   // Network isolation from other containers
+	NetworkPolicy      *network.NetworkPolicy // Per-container firewall policy
+	EncryptedBackup    bool                   // Encrypt backup archives
+	AuditLogging       bool                   // Enable audit logging
 }
 
 func shortID(id string, n int) string {

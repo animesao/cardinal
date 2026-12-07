@@ -147,8 +147,9 @@ mountable by any container the operator can start.
 9. optional read-only rootfs, ulimits, environment injection;
 10. apply seccomp, then `execve`.
 
-Device restrictions are **best effort**: failures are logged and do not abort
-the start. Treat them as hardening, not a guarantee.
+Device restrictions, cgroup setup, and disk limits are **fail-closed**: a
+failure aborts the start. Device-node creation is denied by seccomp
+(`mknod`/`mknodat`) and `MKNOD` is refused by the dangerous-capability gate.
 
 ## Filesystem and image intake
 
@@ -160,9 +161,10 @@ the start. Treat them as hardening, not a guarantee.
 - Backup restore uses `SafeBackupPath` and `RejectBackupSymlinkAncestors` to
   keep archive entries inside the staging directory and to reject symlinked
   ancestors.
-- Backup archives get a `.sha256` sidecar. `--encrypt` produces AES-256-GCM
-  output using `CARDINAL_BACKUP_KEY`. Restore warns when the sidecar is
-  missing.
+- Backup archives get a `.sha256` checksum sidecar and a required `.hmac`
+  HMAC-SHA256 sidecar. Restore refuses unauthenticated archives unless
+  `--allow-unverified` is passed. `--encrypt` produces authenticated, chunked
+  AES-256-GCM output using `CARDINAL_BACKUP_KEY`.
 
 ## API security
 
@@ -185,9 +187,13 @@ visible to anyone who can observe the network.
 
 ## Cluster security
 
-Cluster peer RPCs read the token from `SetAPIToken` or `CARDINAL_TOKEN`.
-`requireClusterToken` fails closed when neither is set. `cluster init` and
-`cluster join` also wire the token into the API and orchestrator.
+Cluster peer RPCs use HTTPS with mutual TLS. The node certificate must carry
+both `serverAuth` and `clientAuth` and chain to the membership CA. Join is the
+only operation that may introduce a new identity; every other membership
+change requires an active member certificate. Peer addresses must match
+persisted members or `--trusted-peer` entries. `cluster init --serve` and
+`cluster join --serve` refuse to start without TLS. Peer RPC also still
+requires the API bearer token (`requireClusterToken`).
 
 ## Registry and egress policy
 
@@ -202,6 +208,11 @@ Cluster peer RPCs read the token from `SetAPIToken` or `CARDINAL_TOKEN`.
 - Plain-HTTP registries require the same opt-in.
 - Bridge networks drop egress to `169.254.0.0/16` in FORWARD and to
   `127.0.0.0/8` in INPUT.
+- `--network-policy <file.json>` installs a per-container firewall chain on the
+  container's veth (`CARDINAL-C-<id>`): rules are validated before any
+  mutation, established return traffic is accepted, and the chain ends in a
+  default DROP. The chain is removed on stop. Iptables behaviour has not yet
+  been exercised on a live host.
 - Host `127.0.0.1:<published-port>` connections are source-NATed to the bridge
   gateway in POSTROUTING, and `route_localnet` is enabled only on cardinal
   bridge interfaces so the de-NATed reply is delivered. Two INPUT guards keep

@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"cardinal/internal/container"
 	"cardinal/internal/log"
 )
 
@@ -49,7 +50,7 @@ Docker-Compose-style up/down/up commands.
   --log-level string   Log verbosity (debug|info|warn|error) (default "info")
   --json               Emit machine-readable JSON output
   --quiet              Suppress non-essential output
-  --host, -H string    Remote cardinal serve URL for read-only remote mode (or CARDINAL_REMOTE_HOST)
+  --host, -H string    Remote cardinal serve URL for remote mode (or CARDINAL_REMOTE_HOST)
   --token string       Bearer token for the remote (or CARDINAL_TOKEN)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -233,6 +234,13 @@ EXAMPLES
 		},
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			applyLogOptions(logLevel, jsonOut, quiet)
+			// One-shot CLI commands have no --audit-log flag; CARDINAL_AUDIT_LOG=1
+			// turns on the same JSON-lines journal for them.
+			if os.Getenv("CARDINAL_AUDIT_LOG") == "1" {
+				if err := container.InitAuditLogger(); err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: audit logging unavailable: %v\n", err)
+				}
+			}
 			return nil
 		},
 	}

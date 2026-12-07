@@ -169,7 +169,9 @@ func Build(cfg *BuildConfig) (*image.Image, error) {
 				return nil, fmt.Errorf("step %d (ADD): %w", i+1, err)
 			}
 		case Workdir:
-			bs.handleWorkdir(inst)
+			if err := bs.handleWorkdir(inst); err != nil {
+				return nil, fmt.Errorf("step %d (WORKDIR): %w", i+1, err)
+			}
 		case Env:
 			bs.handleEnv(inst)
 		case Cmd:
@@ -342,13 +344,15 @@ func (bs *buildState) handleFrom(inst Instruction, buildTmp string) error {
 func (bs *buildState) handleRun(inst Instruction, buildEnv []string, buildTmp string) error {
 	step := len(bs.config.History) + 2
 
-	// Parse RUN args into command string
+	// Preserve JSON exec form exactly. Shell form is the only form that is
+	// interpreted by a shell; joining exec-form arguments would change
+	// quoting and argument boundaries.
+	var command []string
 	var cmdStr string
 	if parsed, ok := GetExecForm(inst.Args); ok {
-		// JSON exec form - join with spaces for shell, but we'll parse it back
+		command = append([]string(nil), parsed...)
 		cmdStr = strings.Join(parsed, " ")
 	} else {
-		// Shell form
 		cmdStr = strings.Join(inst.Args, " ")
 	}
 
@@ -385,29 +389,33 @@ func (bs *buildState) handleRun(inst Instruction, buildEnv []string, buildTmp st
 		}
 	}
 
+	if command == nil {
+		if len(shell) == 0 || shell[0] == "" {
+			return fmt.Errorf("empty shell configuration for RUN")
+		}
+		command = append(append([]string(nil), shell...), cmdStr)
+	}
+
 	// Build environment: do not leak host credentials/proxy variables into an
 	// untrusted Dockerfile RUN step.
 	env := buildEnvironment(buildEnv, bs.config.Config.Env)
 
-	// Execute command in chroot
-	var cmd *exec.Cmd
-	if _, err := os.Stat(mergedDir); err == nil {
-		// --mount-proc обязателен: без него в новом pid namespace остаётся
-		// procfs хоста, где PID 1 — это init хоста, а значит /proc/1/root
-		// указывает на КОРЕНЬ ХОСТА. RUN-шаг из недоверенного Dockerfile
-		// читал бы /proc/1/root/etc/shadow и писал бы в /proc/1/root/tmp.
-		// Свежий procfs внутри namespace закрывает оба пути.
-		cmd = exec.Command("unshare",
-			"--fork", "--pid", "--mount", "--mount-proc", "--ipc", "--uts", "--",
-			"chroot", mergedDir,
-			shell[0], "-c", cmdStr,
-		)
-	} else {
-		cmd = exec.Command(shell[0], "-c", cmdStr)
+	workdir := bs.config.Config.WorkingDir
+	if workdir == "" {
+		workdir = "/"
+	}
+	workdirPath, err := safeBuildDestination(mergedDir, workdir)
+	if err != nil {
+		return fmt.Errorf("unsafe RUN working directory: %w", err)
+	}
+	if err := os.MkdirAll(workdirPath, 0755); err != nil {
+		return fmt.Errorf("create RUN working directory: %w", err)
 	}
 
-	cmd.Dir = "/"
-	cmd.Env = env
+	cmd, err := newSandboxedBuildCommand(mergedDir, workdir, command, env)
+	if err != nil {
+		return fmt.Errorf("create RUN sandbox: %w", err)
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
@@ -580,21 +588,33 @@ func (bs *buildState) handleCopy(inst Instruction, buildTmp string) error {
 	return nil
 }
 
-func (bs *buildState) handleWorkdir(inst Instruction) {
+func (bs *buildState) handleWorkdir(inst Instruction) error {
 	step := len(bs.config.History) + 2
 	dir := strings.Join(inst.Args, " ")
-
-	if !filepath.IsAbs(dir) {
-		if bs.config.Config.WorkingDir != "" {
-			dir = filepath.Join(bs.config.Config.WorkingDir, dir)
-		}
+	if dir == "" || strings.Contains(dir, "\\") {
+		return fmt.Errorf("invalid WORKDIR %q", dir)
 	}
-
-	bs.config.Config.WorkingDir = dir
-	// Create directory in rootfs
-	os.MkdirAll(filepath.Join(bs.rootfs, dir), 0755)
-
-	fmt.Printf("Step %d : WORKDIR %s\n", step, dir)
+	if !filepath.IsAbs(dir) {
+		base := bs.config.Config.WorkingDir
+		if base == "" || !filepath.IsAbs(base) {
+			base = "/"
+		}
+		dir = filepath.Join(base, dir)
+	}
+	clean := filepath.Clean(dir)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("WORKDIR escapes root: %q", dir)
+	}
+	path, err := safeBuildDestination(bs.rootfs, clean)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(path, 0755); err != nil {
+		return err
+	}
+	bs.config.Config.WorkingDir = clean
+	fmt.Printf("Step %d : WORKDIR %s\n", step, clean)
+	return nil
 }
 
 func (bs *buildState) handleEnv(inst Instruction) {

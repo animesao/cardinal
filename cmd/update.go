@@ -83,10 +83,34 @@ func Update(args []string) {
 		exitFunc(1)
 	}
 
-	expectedChecksum, err := fetchChecksumForFile(checksumURL, archiveName)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to fetch update checksum: %v\n", err)
-		exitFunc(1)
+	// Signature verification is mandatory by default. The digest used to
+	// authenticate the archive must come from the exact signed manifest.
+	requireSig := true
+	if v := strings.TrimSpace(os.Getenv("CARDINAL_REQUIRE_SIGNATURE")); v != "" {
+		requireSig = !(strings.EqualFold(v, "0") || strings.EqualFold(v, "false") || strings.EqualFold(v, "no"))
+	}
+	var expectedChecksum string
+	if requireSig {
+		manifestURL := releaseManifestURL(releaseTag)
+		manifest, err := verifyCosignSignature(releaseTag, manifestURL, manifestURL+".sig")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Signature verification failed: %v\n", err)
+			fmt.Fprintln(os.Stderr, "Hint: set CARDINAL_REQUIRE_SIGNATURE=0 to skip signature verification (not recommended).")
+			exitFunc(1)
+		}
+		expectedChecksum, err = checksumForFile(string(manifest), archiveName)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Signed manifest does not authenticate %s: %v\n", archiveName, err)
+			exitFunc(1)
+		}
+		fmt.Println("Signature verified.")
+	} else {
+		fmt.Println("WARNING: signature verification disabled via CARDINAL_REQUIRE_SIGNATURE=0")
+		expectedChecksum, err = fetchChecksumForFile(checksumURL, archiveName)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to fetch update checksum: %v\n", err)
+			exitFunc(1)
+		}
 	}
 
 	actualHex := fmt.Sprintf("%x", sha256.Sum256(body))
@@ -94,41 +118,12 @@ func Update(args []string) {
 		fmt.Fprintf(os.Stderr, "Checksum mismatch! Expected %s, got %s. Aborting update.\n", expectedChecksum, actualHex)
 		exitFunc(1)
 	}
-	fmt.Println("Checksum verified.")
+	fmt.Println("Checksum verified against the authenticated manifest.")
 
 	binaryData, err := extractBinaryFromTarGz(body, "cardinal")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to extract binary from archive: %v\n", err)
 		exitFunc(1)
-	}
-
-	// Проверка подписи cosign — ПО УМОЛЧАНИЮ.
-	//
-	// Раньше она включалась только через CARDINAL_REQUIRE_SIGNATURE=1, то
-	// есть по умолчанию выключена: контрольная сумма бралась с того же
-	// сервера, что и сам архив, поэтому взлом релиз-хоста (или зеркала)
-	// приводил к установке подделанного бинарника от root.
-	//
-	// Отключить можно явно: CARDINAL_REQUIRE_SIGNATURE=0.
-	requireSig := true
-	if v := strings.TrimSpace(os.Getenv("CARDINAL_REQUIRE_SIGNATURE")); v != "" {
-		requireSig = !(strings.EqualFold(v, "0") || strings.EqualFold(v, "false") || strings.EqualFold(v, "no"))
-	}
-	if requireSig {
-		// Подписывается манифест SHA256SUMS.txt — именно его кладёт
-		// в релиз релизный воркфлоу. Раньше проверка искала подпись
-		// рядом с per-file чексуммами, которых в релизе нет, и пиннила
-		// workflow release.yml, которого в репозитории тоже нет: проверка
-		// не могла пройти ни при каких условиях.
-		manifestURL := releaseManifestURL(releaseTag)
-		if err := verifyCosignSignature(releaseTag, manifestURL, manifestURL+".sig"); err != nil {
-			fmt.Fprintf(os.Stderr, "Signature verification failed: %v\n", err)
-			fmt.Fprintln(os.Stderr, "Hint: set CARDINAL_REQUIRE_SIGNATURE=0 to skip signature verification (not recommended).")
-			exitFunc(1)
-		}
-		fmt.Println("Signature verified.")
-	} else {
-		fmt.Println("WARNING: signature verification disabled via CARDINAL_REQUIRE_SIGNATURE=0")
 	}
 
 	// Get current binary path
@@ -460,33 +455,37 @@ func compareVersions(a, b string) int {
 //   - иначе — по идентичности сертификата OIDC: она привязывает подпись к
 //     конкретному запуску релизного воркфлоу, так что украденный ключ сам
 //     по себе не подходит.
-func verifyCosignSignature(releaseTag, manifestURL, sigURL string) error {
+func verifyCosignSignature(releaseTag, manifestURL, sigURL string) ([]byte, error) {
 	// Сначала проверяем, что подпись вообще есть: чаще всего релиз просто
 	// не подписан (ключ в CI не настроен), и об этом надо сказать прямо,
 	// а не «не найден cosign».
 	if _, err := fetchURLBytes(sigURL); err != nil {
-		return fmt.Errorf("release %s is not signed (no signature at %s): %w", releaseTag, sigURL, err)
+		return nil, fmt.Errorf("release %s is not signed (no signature at %s): %w", releaseTag, sigURL, err)
 	}
 
 	cosign, err := exec.LookPath("cosign")
 	if err != nil {
-		return fmt.Errorf("cosign binary not found in PATH; install from https://docs.sigstore.dev/cosign/installation to enable signature verification")
+		return nil, fmt.Errorf("cosign binary not found in PATH; install from https://docs.sigstore.dev/cosign/installation to enable signature verification")
 	}
 
-	// Качаем манифест заново: подписывался именно он.
+	// Verify and return the exact bytes that were signed. The caller must use
+	// this manifest, not a separate unsigned checksum file, for the archive.
 	manifestBytes, err := fetchURLBytes(manifestURL)
 	if err != nil {
-		return fmt.Errorf("could not re-fetch %s: %w", manifestURL, err)
+		return nil, fmt.Errorf("could not re-fetch %s: %w", manifestURL, err)
 	}
 	tmp, err := os.CreateTemp("", "cardinal-verify-*.txt")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(manifestBytes); err != nil {
-		return err
+		_ = tmp.Close()
+		return nil, err
 	}
-	_ = tmp.Close()
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
 
 	args := []string{"verify-blob", "--signature", sigURL}
 
@@ -506,9 +505,9 @@ func verifyCosignSignature(releaseTag, manifestURL, sigURL string) error {
 	cmd := exec.Command(cosign, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("cosign verify-blob failed: %w (output: %s)", err, strings.TrimSpace(string(out)))
+		return nil, fmt.Errorf("cosign verify-blob failed: %w (output: %s)", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	return manifestBytes, nil
 }
 
 // fetchChecksumForFile downloads a multi-line checksums file and returns the
@@ -520,17 +519,42 @@ func fetchChecksumForFile(url, filename string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	checksum, err := checksumForFile(contents, filename)
+	if err != nil {
+		return "", fmt.Errorf("%w (checksums file at %s)", err, url)
+	}
+	return checksum, nil
+}
+
+// checksumForFile accepts exactly one valid SHA-256 entry for filename.
+func checksumForFile(contents, filename string) (string, error) {
+	var found string
 	for _, line := range strings.Split(contents, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[1] == filename {
-			return strings.ToLower(fields[0]), nil
+		if len(fields) != 2 {
+			continue
 		}
+		name := strings.TrimPrefix(fields[1], "*")
+		if name != filename {
+			continue
+		}
+		checksum, err := parseSHA256Checksum(fields[0])
+		if err != nil {
+			return "", fmt.Errorf("invalid checksum for %s: %w", filename, err)
+		}
+		if found != "" && found != checksum {
+			return "", fmt.Errorf("ambiguous checksum entries for %s", filename)
+		}
+		found = checksum
 	}
-	return "", fmt.Errorf("filename %s not found in checksums file at %s", filename, url)
+	if found == "" {
+		return "", fmt.Errorf("filename %s not found in checksums", filename)
+	}
+	return found, nil
 }
 
 // extractBinaryFromTarGz decompresses a .tar.gz archive and returns the

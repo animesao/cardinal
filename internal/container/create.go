@@ -101,6 +101,8 @@ func New(img *image.Image, opts CreateOpts) *Container {
 		Labels:             opts.Labels,
 		CapAdd:             opts.CapAdd,
 		CapDrop:            opts.CapDrop,
+		AllowDangerousCaps: opts.AllowDangerousCaps,
+		AllowRoot:          opts.AllowRoot,
 		User:               opts.User,
 		ReadonlyRootfs:     opts.ReadonlyRootfs,
 		NoNewPrivileges:    opts.NoNewPrivileges,
@@ -112,6 +114,7 @@ func New(img *image.Image, opts CreateOpts) *Container {
 		SeccompProfile:     opts.SeccompProfile,
 		AppArmorProfile:    opts.AppArmorProfile,
 		Isolated:           opts.Isolated,
+		NetworkPolicy:      opts.NetworkPolicy,
 		EncryptedBackup:    opts.EncryptedBackup,
 		AuditLogging:       opts.AuditLogging,
 	}

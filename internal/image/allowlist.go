@@ -262,14 +262,19 @@ func checkRegistryHostNotInternal(host string) error {
 		return nil
 	}
 
-	if ips, err := net.LookupIP(hostOnly); err == nil {
-		for _, ip := range ips {
-			if isInternalIP(ip) {
-				if IsInsecureRegistryAllowed() {
-					return nil
-				}
-				return fmt.Errorf("registry host %q resolves to internal address %s (set CARDINAL_ALLOW_INSECURE_REGISTRY=1 to allow)", host, ip.String())
+	ips, err := net.LookupIP(hostOnly)
+	if err != nil {
+		return fmt.Errorf("resolve registry host %q: %w", host, err)
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("registry host %q resolved no addresses", host)
+	}
+	for _, ip := range ips {
+		if isInternalIP(ip) {
+			if IsInsecureRegistryAllowed() {
+				return nil
 			}
+			return fmt.Errorf("registry host %q resolves to internal address %s (set CARDINAL_ALLOW_INSECURE_REGISTRY=1 to allow)", host, ip.String())
 		}
 	}
 	return nil

@@ -9,13 +9,14 @@ This file records places where documentation and code disagree, plus known
 technical gaps. It is a register, not a roadmap. Label each item with the fact
 status from the root `AGENTS.md` and point to evidence.
 
-Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
+Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation). Items marked
+"Resolved" were fixed in source and documentation; they stay listed so the history is visible.
 
 ## Documentation drift
 
 ### D-01 — `system prune` and volumes
 
-- **Status:** Stale documentation.
+- **Status:** Resolved (2.4.14 remediation).
 - **Documents:** `docs/COMMANDS.md` says `system prune` removes stopped
   containers, unused images, and orphan overlays/logs, "never volumes".
 - **Code:** `internal/container/prune.go` calls `pruneUnusedVolumes()` and
@@ -26,7 +27,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-02 — `serve` token requirement
 
-- **Status:** Stale documentation.
+- **Status:** Resolved (2.4.14 remediation).
 - **Documents:** `docs/COMMANDS.md`, `docs/en/commands.md`, and
   `docs/ru/commands.md` say a token is required only for external binds.
 - **Code:** `internal/api/server.go` refuses to serve without a token on every
@@ -40,7 +41,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-03 — `SECURITY.md` seccomp/AppArmor status
 
-- **Status:** Stale documentation.
+- **Status:** Resolved (2.4.14 remediation).
 - **Document:** `SECURITY.md` says JSON profiles ship and overrides are
   accepted, but the filters are "not yet applied".
 - **Code:** the default seccomp profile **is** applied in
@@ -54,7 +55,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-04 — Usage guide seccomp status
 
-- **Status:** Stale documentation.
+- **Status:** Resolved (2.4.14 remediation).
 - **Documents:** `docs/en/usage.md` and `docs/ru/usage.md` say the BPF compiler
   is unimplemented and the filter is not applied.
 - **Code:** `internal/container/seccomp.go` implements the cBPF compiler;
@@ -64,7 +65,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-05 — `TODO-SECURITY.md` item 2 checkbox
 
-- **Status:** Stale checklist.
+- **Status:** Resolved (2.4.14 remediation).
 - **Document:** item 2 is unchecked but its own text says the default seccomp
   filter is wired in `InitContainer`, with tests.
 - **Code:** the implementation and tests exist.
@@ -74,7 +75,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-06 — `docs/AUDIT.md` runtime snapshot
 
-- **Status:** Stale snapshot.
+- **Status:** Resolved (2.4.14 remediation).
 - **Document:** says the default seccomp profile is "accepted but fails closed
   until the BPF compiler lands".
 - **Code:** the default profile is applied; only custom profiles fail closed.
@@ -93,7 +94,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-08 — README version blocks are outside the generic marker check
 
-- **Status:** Open check gap; values currently match `2.4.11`.
+- **Status:** Open check gap; the README version values currently match `2.4.14` (rechecked 2026-12-07).
 - **Documents:** the top `cardinal-version` block in `README.md`,
   `docs/README.md`, and `contrib/gentoo/README.md`, `contrib/nix/README.md`,
   `contrib/void/README.md`.
@@ -107,7 +108,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-09 — Root help says "read-only remote mode"
 
-- **Status:** Stale help text.
+- **Status:** Resolved (2.4.14 remediation).
 - **Document:** `cmd/cobra.go` root help says `--host` is for "read-only remote
   mode".
 - **Code:** remote support includes `start`, `stop`, `restart`, `exec`, `stats`,
@@ -117,7 +118,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-10 — `cmd/serve.go` token comment
 
-- **Status:** Stale comment.
+- **Status:** Resolved (2.4.14 remediation).
 - **Code comment:** "Token: flag > env var > disabled".
 - **Actual behavior:** `api.StartServerWithTLS` refuses to serve with an empty
   token.
@@ -127,7 +128,7 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### D-11 — `internal/client` package comment
 
-- **Status:** Stale comment.
+- **Status:** Resolved (2.4.14 remediation).
 - **Comment:** describes the client as powering "read-only remote mode".
 - **Actual behavior:** the client has mutating methods (`Start`, `Stop`,
   `Restart`, `Exec`) and the CLI uses them.
@@ -148,12 +149,12 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### T-02 — `system prune` race with concurrent creates
 
-- **Status:** Implemented behavior with a race.
+- **Status:** Resolved (2.4.14 remediation).
 - **Evidence:** `SystemPrune` captures the container list, then removes images
   not referenced by that snapshot.
 - **Impact:** an image used by a container created during prune can be removed.
-- **Action:** re-check references immediately before removal or serialize prune
-  with container creation.
+- **Action:** done: prune serializes with container start and re-checks references
+  before each removal (`internal/container/prune.go`, `start.go`).
 
 ### T-03 — Default containers run as host uid 0
 
@@ -176,8 +177,10 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 
 ### T-05 — Device restrictions are best effort
 
-- **Status:** Partial.
-- **Evidence:** `ApplyDeviceRestrictions` failures are logged, not fatal.
+- **Status:** Resolved (2.4.14 remediation).
+- **Evidence:** `ApplyDeviceRestrictions`, cgroup setup, and disk limits now fail the
+  start (`internal/container/start.go`, `cgroup.go`, `dev_restrictions.go`).
+  Covered by unit tests; not run on a privileged host.
 - **Impact:** on a kernel that rejects the mounts, `/dev/shm` or `/dev/mqueue`
   may be less restricted than documented.
 - **Action:** decide whether these should be fatal on supported kernels; at
@@ -234,38 +237,37 @@ Last audited: 2026-10-26, commit `64bf22f`, `VERSION=2.4.11`.
 - **Action:** document TLS for any non-loopback deployment; consider requiring
   TLS for external binds.
 
-## Static audit warnings at 2.4.11
+## Static audit warnings (current)
 
-`sh scripts/audit.sh` reports `FAIL: 0`, `WARN: 5`:
+`bash scripts/audit.sh` reports `FAIL: 0`, `WARN: 3` on this branch with the Go
+toolchain on `PATH` (without `go`, the module check is skipped and a fourth WARN
+appears):
 
-1. plain-looking password/secret pattern in docs/compose (placeholder review);
-2. `install.ps1` builds from source without a clone SHA256;
-3. `install-appimage.sh` does not verify a SHA256 (local AppImage install);
-4. coverage profile freshness is not enforced;
-5. manual review of `SYS_MODULE` handling.
+1. plain-looking password values in `docs/en` examples (`MYSQL_ROOT_PASSWORD: rootpass`,
+   `change_me`). These are placeholders in example commands; the warning is kept so
+   that new real secrets still get reviewed.
+2. no `coverage.out` newer than 24 hours (freshness is not a security property here).
+3. `SYS_MODULE` appears outside a drop list; the static check cannot read the policy
+   and needs manual review (`internal/container/security_policy.go`).
+Resolved since 2.4.11: the AppImage installer warning (`install-appimage.sh` now
+verifies through `scripts/verify-release.sh`, which runs `cosign verify-blob` and
+`sha256sum`).
 
-These are tracked design debt, not verified vulnerabilities. Re-run the audit
-before claiming they are resolved.
+These are tracked items, not verified vulnerabilities. Re-run the audit before
+claiming they are resolved.
 
 ## Environment limitations of this audit
 
-- Windows host, no Linux kernel: native Linux runtime tests, privileged smoke
-  tests, and e2e were not run.
-- `go test ./... -count=1` passed for the packages buildable on Windows
-  (`cmd`, `builder`, `client`, `config`, `image`, `network`, `overlayutil`,
-  `portmap`, `state`). Linux-only packages were excluded by build tags.
-- Linux test binaries for all 14 packages compiled with
-  `GOOS=linux GOARCH=amd64 go test -c`; they were not executed. Cross-compiled
-  `go build ./...` and `go vet ./...` also passed.
-- `gofmt -l` flags every tracked Go file on this checkout because the files use
-  CRLF line endings; no Go file was changed in this documentation pass, so that
-  result is not attributable to this work.
-- `bash` is not on `PATH`; `sh` and `make` are available. `scripts/audit.sh`
-  was run with `sh`. `make audit` was not run because its recipe calls `bash`
-  directly; `make docs-check` is viable because it calls `sh` and `python3`.
-- `sh scripts/sync-docs-version.sh --check` and
-  `python3 scripts/check-docs-links.py` passed after the documentation changes;
-  re-run them before closing later edits.
+- The 2.4.14 remediation ran in a Linux sandbox without a privileged kernel
+  context: namespace, overlay, cgroup, iptables/nftables, and multi-node cluster
+  behaviour were not exercised.
+- `go test ./...` and `go test -race` pass on the changed packages. Race tests
+  require `CGO_ENABLED=1` with a working C compiler.
+- Dependency vulnerability scanning (`govulncheck`) was not run: the Go module
+  proxy is not on the sandbox allowlist, and `vendor/modules.txt` has not been
+  reviewed.
+- See `docs/work/security-remediation-2.4.14-handoff.md` for the full list of
+  commands run and not run.
 
 ## How to close an item
 

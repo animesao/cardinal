@@ -23,11 +23,7 @@ func RestrictDevShm(merged string) error {
 	// Mount tmpfs on /dev/shm with size limit and noexec
 	opts := "size=64M,mode=1777,noexec,nosuid,nodev"
 	if err := exec.Command("mount", "-t", "tmpfs", "-o", opts, "tmpfs", devShm).Run(); err != nil {
-		// Try mounting without noexec if it fails (some kernels restrict tmpfs options)
-		opts = "size=64M,mode=1777,nosuid,nodev"
-		if err := exec.Command("mount", "-t", "tmpfs", "-o", opts, "tmpfs", devShm).Run(); err != nil {
-			return fmt.Errorf("mount /dev/shm: %w", err)
-		}
+		return fmt.Errorf("mount /dev/shm: %w", err)
 	}
 
 	return nil
@@ -45,10 +41,7 @@ func RestrictDevMqueue(merged string) error {
 	// Mount mqueue filesystem with restrictive options
 	opts := "mode=1777,noexec,nosuid,nodev"
 	if err := exec.Command("mount", "-t", "mqueue", "-o", opts, "mqueue", devMqueue).Run(); err != nil {
-		// mqueue might not be supported, try without options
-		if err := exec.Command("mount", "-t", "mqueue", "mqueue", devMqueue).Run(); err != nil {
-			return fmt.Errorf("mount /dev/mqueue: %w", err)
-		}
+		return fmt.Errorf("mount /dev/mqueue: %w", err)
 	}
 
 	return nil
@@ -112,11 +105,9 @@ func ApplyDeviceRestrictions(merged string) error {
 
 	for _, r := range restrictions {
 		if err := r.fn(merged); err != nil {
-			log.Warn("%s: %v", r.name, err)
-			// Continue with other restrictions even if one fails
+			return fmt.Errorf("%s: %w", r.name, err)
 		}
 	}
-
 	return nil
 }
 

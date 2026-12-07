@@ -345,21 +345,11 @@ func InitContainer(id, merged string) error {
 		return fmt.Errorf("chdir to merged: %w", err)
 	}
 
-	// Готовим helper exec и профиль безопасности ДО pivot_root: здесь ещё
-	// виден корень хоста (нужен для bind-mount бинарника и для чтения
-	// пользовательского профиля seccomp), а после pivot_root корня хоста
-	// больше нет.
-	//
-	// Без этого exec-путь выполнял команды с полным набором capability
-	// демона и без seccomp — этого хватало для выхода из контейнера через
-	// mknod + mount блочного устройства хоста.
+	// The helper is the only supported in-container execution path. Mount it
+	// read-only before pivot_root and fail closed if provisioning fails. Exec
+	// policy is no longer stored in the rootfs; it is passed through a memfd.
 	if err := bindExecHelper(merged); err != nil {
-		// Не фатально: контейнер запустится, но exec в него будет
-		// отклонён с понятной ошибкой (см. ensureExecHelper).
-		log.Warn("provision exec helper: %v", err)
-	}
-	if err := stageExecProfile(c, merged); err != nil {
-		log.Warn("stage exec profile: %v", err)
+		return fmt.Errorf("provision exec helper: %w", err)
 	}
 
 	putOld := filepath.Join(merged, ".old_root")
@@ -567,67 +557,35 @@ func InitContainer(id, merged string) error {
 		c.Env = append(c.Env, "TERM=xterm")
 	}
 
-	// Fix volume permissions: chown to target user, or chmod 0777 as fallback
-	volumeUser := cfg.Config.User
-	if volumeUser == "" {
-		volumeUser = c.User
+	// Resolve the configured user before touching credentials or volumes.
+	// Unknown names and malformed IDs are fatal; they must never degrade to
+	// the init process's original UID 0.
+	resolvedUID, resolvedGID, hasUser, err := resolveContainerUser(c.User, "/")
+	if err != nil {
+		return err
 	}
-	for _, vol := range c.Volumes {
-		target := vol.Target
-		if volumeUser != "" {
-			var uid, gid int
-			parts := strings.Split(volumeUser, ":")
-			if len(parts) == 2 {
-				gid, _ = strconv.Atoi(parts[1])
+
+	// Bind and NFS mounts are host-backed data: never recursively chmod or
+	// chown them. Named volumes are runtime-owned and may receive copy-up
+	// ownership for an explicitly configured non-root user.
+	if hasUser && resolvedUID != 0 {
+		for _, vol := range c.Volumes {
+			if vol.Type != VolumeTypeVolume {
+				continue
 			}
-			uid, err = strconv.Atoi(parts[0])
-			if err != nil {
-				if data, readErr := os.ReadFile("/etc/passwd"); readErr == nil {
-					for _, line := range strings.Split(string(data), "\n") {
-						fields := strings.Split(line, ":")
-						if len(fields) >= 3 && fields[0] == parts[0] {
-							uid, _ = strconv.Atoi(fields[2])
-							if len(parts) == 1 {
-								gid, _ = strconv.Atoi(fields[3])
-							}
-							break
-						}
-					}
-				}
+			if err := os.Lchown(vol.Target, resolvedUID, resolvedGID); err != nil {
+				log.Warn("chown named volume %s: %v", vol.Target, err)
 			}
-			if uid > 0 {
-				if gid == 0 {
-					gid = uid
-				}
-				if err := os.Chown(target, uid, gid); err != nil {
-					log.Warn("chown volume %s: %v", target, err)
-				}
-				if err := filepath.Walk(target, func(path string, info os.FileInfo, walkErr error) error {
-					if walkErr != nil {
-						return walkErr
-					}
-					if info.Mode()&os.ModeSymlink != 0 {
-						return nil
-					}
-					return os.Chown(path, uid, gid)
-				}); err != nil {
-					log.Warn("chown volume contents %s: %v", target, err)
-				}
-			}
-		} else {
-			if err := os.Chmod(target, 0777); err != nil {
-				log.Warn("chmod volume %s: %v", target, err)
-			}
-			if err := filepath.Walk(target, func(path string, info os.FileInfo, walkErr error) error {
+			if err := filepath.Walk(vol.Target, func(path string, info os.FileInfo, walkErr error) error {
 				if walkErr != nil {
 					return walkErr
 				}
 				if info.Mode()&os.ModeSymlink != 0 {
 					return nil
 				}
-				return os.Chmod(path, 0777)
+				return os.Lchown(path, resolvedUID, resolvedGID)
 			}); err != nil {
-				log.Warn("chmod volume contents %s: %v", target, err)
+				log.Warn("chown named volume contents %s: %v", vol.Target, err)
 			}
 		}
 	}
@@ -636,7 +594,7 @@ func InitContainer(id, merged string) error {
 	// capability. Applying these after capability dropping only produced noisy
 	// exit status 32 warnings and left the best-effort restrictions unapplied.
 	if err := ApplyDeviceRestrictions("/"); err != nil {
-		log.Warn("apply device restrictions: %v", err)
+		return fmt.Errorf("apply device restrictions: %w", err)
 	}
 
 	// Set the effective/permitted capability sets before switching away from root.
@@ -645,23 +603,13 @@ func InitContainer(id, merged string) error {
 		return err
 	}
 
-	// Apply user switching
-	if c.User != "" {
-		var uid, gid int
-		parts := strings.Split(c.User, ":")
-		if len(parts) == 2 {
-			gid, _ = strconv.Atoi(parts[1])
+	// Apply the already validated user identity.
+	if hasUser {
+		if err := syscall.Setgid(resolvedGID); err != nil {
+			return fmt.Errorf("setgid: %w", err)
 		}
-		uid, err = strconv.Atoi(parts[0])
-		if err == nil {
-			if gid > 0 {
-				if err := syscall.Setgid(gid); err != nil {
-					return fmt.Errorf("setgid: %w", err)
-				}
-			}
-			if err := syscall.Setuid(uid); err != nil {
-				return fmt.Errorf("setuid: %w", err)
-			}
+		if err := syscall.Setuid(resolvedUID); err != nil {
+			return fmt.Errorf("setuid: %w", err)
 		}
 	}
 

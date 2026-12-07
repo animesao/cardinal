@@ -8,6 +8,7 @@ import (
 	"os"
 	"text/tabwriter"
 
+	"cardinal/internal/container"
 	"cardinal/internal/network"
 )
 
@@ -41,6 +42,8 @@ func networkCreate(args []string) {
 		exitFunc(1)
 	}
 	n, err := network.CreateNetwork(fs.Args()[0], *subnet)
+	container.LogAuditEvent(container.AuditEventNetwork, "", "", err == nil,
+		&container.AuditDetails{Labels: map[string]string{"operation": "create", "network": fs.Args()[0]}}, err)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating network: %v\n", err)
 		exitFunc(1)
@@ -84,7 +87,10 @@ func networkRemove(args []string) {
 		fmt.Fprintln(os.Stderr, "Usage: cardinal network rm <name>")
 		exitFunc(1)
 	}
-	if err := network.RemoveNetwork(args[0]); err != nil {
+	err := network.RemoveNetwork(args[0])
+	container.LogAuditEvent(container.AuditEventNetwork, "", "", err == nil,
+		&container.AuditDetails{Labels: map[string]string{"operation": "remove", "network": args[0]}}, err)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error removing network: %v\n", err)
 		exitFunc(1)
 	}

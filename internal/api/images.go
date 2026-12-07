@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"cardinal/internal/container"
 	"cardinal/internal/image"
 	"cardinal/internal/state"
 )
@@ -160,9 +161,13 @@ func handleImageRemove(w http.ResponseWriter, r *http.Request, ref string) {
 
 	name, tag := parseImageRef(ref)
 	if err := image.RemoveImage(name, tag); err != nil {
+		container.LogAuditEvent(container.AuditEventImageRemove, "", "", false,
+			&container.AuditDetails{Image: name + ":" + tag}, err)
 		writeError(w, 500, fmt.Sprintf("remove image: %v", err))
 		return
 	}
+	container.LogAuditEvent(container.AuditEventImageRemove, "", "", true,
+		&container.AuditDetails{Image: name + ":" + tag}, nil)
 
 	writeJSON(w, 200, OKResponse{Message: "removed"})
 }
@@ -362,9 +367,13 @@ func handleImagePull(w http.ResponseWriter, r *http.Request, ref string) {
 
 	img, err := image.Pull(ref)
 	if err != nil {
+		container.LogAuditEvent(container.AuditEventImagePull, "", "", false,
+			&container.AuditDetails{Image: ref}, err)
 		writeError(w, 502, fmt.Sprintf("pull %s: %v", ref, err))
 		return
 	}
+	container.LogAuditEvent(container.AuditEventImagePull, "", "", true,
+		&container.AuditDetails{Image: ref}, nil)
 
 	writeJSON(w, 200, OKResponse{
 		Message: fmt.Sprintf("pulled %s:%s", strings.TrimPrefix(img.Name, "library/"), img.Tag),

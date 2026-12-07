@@ -23,6 +23,25 @@ case "$ARCH" in
     *) err "unsupported architecture: $ARCH" ;;
 esac
 
+
+# Verify the keyless-signed manifest before trusting any artifact digest.
+verify_release_artifact() {
+  artifact="$1"; base="$2"; tag="$3"
+  command -v cosign >/dev/null 2>&1 || { err "cosign is required to verify release signatures"; }
+  name="$(basename "$artifact")"
+  curl -fsSL --connect-timeout 15 --max-time 120 "$base/SHA256SUMS.txt" -o "$WORKDIR/SHA256SUMS.txt" || { echo "download checksum manifest failed" >&2; exit 1; }
+  curl -fsSL --connect-timeout 15 --max-time 120 "$base/SHA256SUMS.txt.bundle" -o "$WORKDIR/SHA256SUMS.txt.bundle" || { echo "download signature bundle failed" >&2; exit 1; }
+  cosign verify-blob --bundle "$WORKDIR/SHA256SUMS.txt.bundle" \
+    --certificate-identity "https://github.com/animesao/cardinal/.github/workflows/build.yml@refs/tags/$tag" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$WORKDIR/SHA256SUMS.txt" >/dev/null \
+    || { echo "release manifest signature verification failed" >&2; exit 1; }
+  expected="$(awk -v name="$name" 'NF == 2 && $2 == name { print $1 }' "$WORKDIR/SHA256SUMS.txt")"
+  case "$expected" in ''|*[!0-9a-fA-F]*) err "no valid checksum entry for $name";; esac
+  [ "${#expected}" -eq 64 ] || { echo "invalid checksum for $name" >&2; exit 1; }
+  actual="$(sha256sum "$artifact" | awk '{print $1}')"
+  [ "$actual" = "$expected" ] || { echo "checksum mismatch for $name" >&2; exit 1; }
+}
+
 # --- detect latest tag ------------------------------------------------------
 info "Detecting latest version..."
 RAW_TAG=$(curl -fsSL --connect-timeout 10 --max-time 60 \
@@ -58,34 +77,8 @@ if ! head -c4 cardinal.deb | grep -q '!<arch>'; then
     err "downloaded file is not a .deb archive"
 fi
 
-# --- SHA256 verification ----------------------------------------------------
-SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
-if curl -fsSL --connect-timeout 10 --max-time 60 -o SHA256SUMS.txt "$SUMS_URL"; then
-    EXPECTED=$(grep -E "[[:space:]]\*?${DEB_FILE}\$" SHA256SUMS.txt \
-        | awk '{print $1}' | head -n1)
-    if [ -z "$EXPECTED" ]; then
-        warn "SHA256SUMS.txt exists but does not list $DEB_FILE"
-        VERIFIED=0
-    else
-        ACTUAL=$(sha256sum cardinal.deb | awk '{print $1}')
-        [ "$ACTUAL" = "$EXPECTED" ] \
-            || err "SHA256 mismatch: expected $EXPECTED got $ACTUAL"
-        info "SHA256 verified"
-        VERIFIED=1
-    fi
-else
-    warn "SHA256SUMS.txt not available for this release"
-    VERIFIED=0
-fi
-
-if [ "${VERIFIED:-0}" != "1" ]; then
-    case "${CARDINAL_REQUIRE_VERIFY:-0}" in
-        1|true|TRUE|True|yes|YES)
-            err "CARDINAL_REQUIRE_VERIFY is set but no verified checksum was available" ;;
-        *)
-            warn "installing without checksum verification; set CARDINAL_REQUIRE_VERIFY=1 to abort" ;;
-    esac
-fi
+# --- signature and SHA256 verification (mandatory) -------------------------
+verify_release_artifact cardinal.deb "$BASE_URL" "$TAG"
 
 # --- install ----------------------------------------------------------------
 info "Installing..."

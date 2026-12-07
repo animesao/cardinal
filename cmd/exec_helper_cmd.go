@@ -13,7 +13,7 @@ import (
 
 // execHelperUsage печатает подсказку по usage.
 func execHelperUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: cardinal exec-helper [--profile <path>] -- <command> [args...]")
+	fmt.Fprintln(os.Stderr, "Usage: cardinal exec-helper -- <command> [args...]")
 }
 
 // newExecHelperCommand — внутренняя команда `cardinal exec-helper`.

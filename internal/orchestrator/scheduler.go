@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -156,16 +158,7 @@ func startRemoteReplica(ctx context.Context, serviceName string, svc *Service, n
 		"restart":      svc.Restart,
 	})
 
-	url := fmt.Sprintf("http://%s:%d/cluster/replicas", node.Address, node.APIPort)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if auth := clusterAuthHeader(); auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
-	resp, err := httpClient.Do(req)
+	resp, err := clusterNodeRequestContext(ctx, node, "POST", "/cluster/replicas", bytes.NewReader(reqBody))
 	if err != nil {
 		return fmt.Errorf("schedule on %s: %w", node.Name, err)
 	}
@@ -174,7 +167,7 @@ func startRemoteReplica(ctx context.Context, serviceName string, svc *Service, n
 	var result struct {
 		ContainerID string `json:"container_id"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return fmt.Errorf("decode response from %s: %w", node.Name, err)
 	}
 
@@ -210,17 +203,7 @@ func RemoveRemoteReplica(ctx context.Context, nodeID, containerID string) error 
 		return nil
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "DELETE",
-		fmt.Sprintf("http://%s:%d/cluster/replicas/%s", node.Address, node.APIPort, containerID),
-		nil)
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	if auth := clusterAuthHeader(); auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
-
-	resp, err := httpClient.Do(req)
+	resp, err := clusterNodeRequestContext(ctx, node, "DELETE", "/cluster/replicas/"+url.PathEscape(containerID), nil)
 	if err != nil {
 		return fmt.Errorf("remove on %s: %w", node.Name, err)
 	}

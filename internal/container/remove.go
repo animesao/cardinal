@@ -25,7 +25,14 @@ func IsBeingRemoved(id string) bool {
 	return state.FileExists(removalMarkerPath(id))
 }
 
-func (c *Container) Remove(force bool) error {
+// Remove deletes the container. Every outcome is written to the audit log
+// when audit logging is enabled.
+func (c *Container) Remove(force bool) (err error) {
+	defer func() { LogContainerEvent(AuditEventRemove, c, err == nil, err) }()
+	return c.remove(force)
+}
+
+func (c *Container) remove(force bool) error {
 	// Write the removal tombstone FIRST, before any check or cleanup: the
 	// supervisor re-loads container state before each automatic restart, and
 	// the rest of Remove (Stop grace period, resource cleanup, DeleteState)

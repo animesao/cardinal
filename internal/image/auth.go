@@ -113,14 +113,16 @@ func Logout(registry string) error {
 // (e.g. an entry for `docker.io` would otherwise match `attacker-docker.io`).
 // We normalize the requested registry the same way as Login/Logout do.
 func GetCredentials(registry string) (string, string) {
-	// Env override first
-	user := os.Getenv("DOCKER_USERNAME")
-	pass := os.Getenv("DOCKER_PASSWORD")
-	if user != "" && pass != "" {
-		return user, pass
-	}
-
 	host := normalizeRegistryHostname(registry)
+	// DOCKER_USERNAME/DOCKER_PASSWORD are Docker Hub credentials. Never
+	// forward them to GHCR, Quay, GCR, or a self-hosted registry.
+	if isDockerHubHost(host) {
+		user := os.Getenv("DOCKER_USERNAME")
+		pass := os.Getenv("DOCKER_PASSWORD")
+		if user != "" && pass != "" {
+			return user, pass
+		}
+	}
 
 	entries, err := loadAuth()
 	if err != nil {

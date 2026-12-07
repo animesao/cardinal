@@ -15,9 +15,11 @@ import (
 )
 
 const (
-	cgroupRoot     = "/sys/fs/cgroup"
-	cardinalCgroup = "cardinal"
-	cpuPeriod      = 100000
+	cgroupRoot         = "/sys/fs/cgroup"
+	cardinalCgroup     = "cardinal"
+	cpuPeriod          = 100000
+	defaultPIDsLimit   = 512
+	cgroupVerifyWindow = 2 * time.Second
 )
 
 func cgroupV2Enabled() bool {
@@ -31,7 +33,14 @@ func enableCgroupController(ctrl string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(data), ctrl) {
+	found := false
+	for _, item := range strings.Fields(string(data)) {
+		if item == ctrl {
+			found = true
+			break
+		}
+	}
+	if !found {
 		return fmt.Errorf("controller %s not available on this system", ctrl)
 	}
 
@@ -40,71 +49,138 @@ func enableCgroupController(ctrl string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(data), ctrl) {
-		if err := os.WriteFile(subPath, []byte("+"+ctrl+"\n"), 0644); err != nil {
-			return fmt.Errorf("enable %s controller: %w", ctrl, err)
+	for _, item := range strings.Fields(string(data)) {
+		if item == ctrl {
+			return nil
 		}
+	}
+	if err := os.WriteFile(subPath, []byte("+"+ctrl+"\n"), 0644); err != nil {
+		return fmt.Errorf("enable %s controller: %w", ctrl, err)
+	}
+	return nil
+}
+
+func enableCardinalController(basePath, ctrl string) error {
+	subPath := filepath.Join(basePath, "cgroup.subtree_control")
+	data, err := os.ReadFile(subPath)
+	if err != nil {
+		return err
+	}
+	for _, item := range strings.Fields(string(data)) {
+		if item == ctrl {
+			return nil
+		}
+	}
+	if err := os.WriteFile(subPath, []byte("+"+ctrl+"\n"), 0644); err != nil {
+		return fmt.Errorf("enable %s controller: %w", ctrl, err)
 	}
 	return nil
 }
 
 func setupContainerCgroup(id string, pid int, memoryLimit int64, cpuCount float64) (string, error) {
+	if !cgroupV2Enabled() {
+		return "", fmt.Errorf("cgroup v2 is required for fail-closed resource limits")
+	}
+	if pid <= 0 {
+		return "", fmt.Errorf("invalid container PID %d", pid)
+	}
 	basePath := filepath.Join(cgroupRoot, cardinalCgroup)
 	if err := os.MkdirAll(basePath, 0755); err != nil {
 		return "", fmt.Errorf("cgroup base: %w", err)
 	}
 
-	// Enable controllers for cardinal cgroup's children (container cgroups).
-	// io powers io.stat (disk read/write accounting) in ReadContainerStats.
-	if cgroupV2Enabled() {
-		for _, ctrl := range []string{"memory", "cpu", "pids", "io"} {
-			if err := enableCgroupController(ctrl); err != nil {
-				log.Warn("enable cgroup controller %s: %v", ctrl, err)
-			}
+	required := []string{"pids"}
+	if memoryLimit > 0 {
+		required = append(required, "memory")
+	}
+	if cpuCount > 0 {
+		required = append(required, "cpu")
+	}
+	for _, ctrl := range required {
+		if err := enableCgroupController(ctrl); err != nil {
+			return "", fmt.Errorf("enable required cgroup controller %s: %w", ctrl, err)
 		}
-
-		// Also enable in cardinal's own subtree so children inherit controllers
-		cardinalSub := filepath.Join(basePath, "cgroup.subtree_control")
-		for _, ctrl := range []string{"memory", "cpu", "pids", "io"} {
-			data, readErr := os.ReadFile(cardinalSub)
-			if readErr != nil {
-				log.Warn("read subtree_control: %v", readErr)
-				continue
-			}
-			if !strings.Contains(string(data), ctrl) {
-				if err := os.WriteFile(cardinalSub, []byte("+"+ctrl+"\n"), 0644); err != nil {
-					log.Warn("enable cgroup controller %s: %v", ctrl, err)
-				}
-			}
+		if err := enableCardinalController(basePath, ctrl); err != nil {
+			return "", fmt.Errorf("enable required cardinal controller %s: %w", ctrl, err)
 		}
+	}
+	// io is accounting-only; failure does not weaken a requested limit.
+	if err := enableCgroupController("io"); err == nil {
+		_ = enableCardinalController(basePath, "io")
 	}
 
 	cPath := filepath.Join(basePath, id)
 	if err := os.MkdirAll(cPath, 0755); err != nil {
 		return "", fmt.Errorf("cgroup dir: %w", err)
 	}
-
-	if memoryLimit > 0 {
-		val := strconv.FormatInt(memoryLimit, 10)
-		if err := os.WriteFile(filepath.Join(cPath, "memory.max"), []byte(val), 0644); err != nil {
-			log.Warn("set memory.max: %v", err)
-		}
+	fail := func(err error) (string, error) {
+		_ = os.RemoveAll(cPath)
+		return "", err
 	}
 
+	if memoryLimit > 0 {
+		value := strconv.FormatInt(memoryLimit, 10)
+		if err := writeAndVerifyCgroup(filepath.Join(cPath, "memory.max"), value); err != nil {
+			return fail(fmt.Errorf("set memory.max: %w", err))
+		}
+	}
 	if cpuCount > 0 {
 		quota := int64(cpuCount * float64(cpuPeriod))
-		val := fmt.Sprintf("%d %d", quota, cpuPeriod)
-		if err := os.WriteFile(filepath.Join(cPath, "cpu.max"), []byte(val), 0644); err != nil {
-			log.Warn("set cpu.max: %v", err)
+		if quota < 1 {
+			quota = 1
 		}
+		value := fmt.Sprintf("%d %d", quota, cpuPeriod)
+		if err := writeAndVerifyCgroup(filepath.Join(cPath, "cpu.max"), value); err != nil {
+			return fail(fmt.Errorf("set cpu.max: %w", err))
+		}
+	}
+	if err := writeAndVerifyCgroup(filepath.Join(cPath, "pids.max"), strconv.Itoa(defaultPIDsLimit)); err != nil {
+		return fail(fmt.Errorf("set pids.max: %w", err))
 	}
 
 	pidStr := strconv.Itoa(pid)
 	if err := os.WriteFile(filepath.Join(cPath, "cgroup.procs"), []byte(pidStr), 0644); err != nil {
-		log.Warn("set cgroup.procs: %v", err)
+		return fail(fmt.Errorf("set cgroup.procs: %w", err))
 	}
-
+	if err := verifyCgroupContainsPID(cPath, pid); err != nil {
+		return fail(err)
+	}
 	return cPath, nil
+}
+
+func writeAndVerifyCgroup(path, expected string) error {
+	if err := os.WriteFile(path, []byte(expected), 0644); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(cgroupVerifyWindow)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.TrimSpace(string(data)) == expected {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("verification failed for %s: got %q, want %q", path, strings.TrimSpace(string(data)), expected)
+}
+
+func verifyCgroupContainsPID(cPath string, pid int) error {
+	deadline := time.Now().Add(cgroupVerifyWindow)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(filepath.Join(cPath, "cgroup.procs"))
+		if err == nil {
+			for _, field := range strings.Fields(string(data)) {
+				if field == strconv.Itoa(pid) {
+					return nil
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return fmt.Errorf("container PID %d was not attached to cgroup %s", pid, cPath)
 }
 
 func cleanupContainerCgroup(id, cgroupPath string) {
