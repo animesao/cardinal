@@ -884,7 +884,7 @@
 - Accept canonical and compatibility JSON field names for startup scripts.
 
 <!-- cardinal-current-release:start -->
-> Current release: **v2.4.15**. Detailed release notes below are maintained manually.
+> Version on this branch: **v2.5.0**. Release notes below are maintained manually; on `develop` this is the next version, not yet released.
 <!-- cardinal-current-release:end -->
 
 ## 1.25.3 (2026-08-17)
