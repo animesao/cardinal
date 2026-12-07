@@ -74,18 +74,6 @@ func newRegistryHTTPClient() *http.Client {
 	}
 }
 
-// validateRegistryURL checks a URL that the user asked for. Its host must be in
-// the registry allowlist in addition to the transport and address checks.
-func validateRegistryURL(u *url.URL) error {
-	if err := validateTransportURL(u); err != nil {
-		return err
-	}
-	if !IsRegistryAllowed(u.Hostname()) {
-		return fmt.Errorf("registry %q is not in the allowlist", u.Hostname())
-	}
-	return checkRegistryHostNotInternal(u.Host)
-}
-
 // validateRedirectURL checks a redirect target. Registries legitimately redirect
 // blob downloads to their CDN or object-storage host (Docker Hub does this), so
 // the allowlist applies to the host the user asked for, not to these hosts.
