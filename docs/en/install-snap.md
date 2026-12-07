@@ -15,26 +15,25 @@ Snap packages are **not** published to GitHub Releases or the Snap Store yet, so
 git clone https://github.com/animesao/cardinal.git
 cd cardinal
 snapcraft
-sudo snap install --dangerous --classic ./cardinal_*.snap
+sudo snap install --dangerous --classic ./cardinal-cli_*.snap
 ```
 
 ## What You Get
 
-- Binary at `/snap/bin/cardinal`
+- Binary at `/snap/bin/cardinal-cli`
 - Classic confinement (full system access)
-- Automatic alias: `cardinal` command available globally
 
 ## Verify
 
 ```bash
-cardinal version
-cardinal doctor
+cardinal-cli version
+cardinal-cli doctor
 ```
 
 ## Uninstall
 
 ```bash
-sudo snap remove cardinal
-cardinal bootstrap --remove
+sudo snap remove cardinal-cli
+cardinal-cli bootstrap --remove
 sudo rm -rf ~/.cardinal
 ```
