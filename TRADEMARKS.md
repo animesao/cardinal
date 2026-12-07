@@ -1,8 +1,8 @@
 # Cardinal — Trademark Policy
 
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.15`
-**Project release:** `v2.4.15`
+**Documentation version:** `2.5.0`
+**Project release:** `v2.5.0`
 <!-- cardinal-version:end -->
 
 Cardinal is an open-source project. Its source code is licensed under
