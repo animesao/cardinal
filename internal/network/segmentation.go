@@ -2,10 +2,10 @@ package network
 
 import (
 	"fmt"
+	"net"
 	"os/exec"
+	"regexp"
 	"strings"
-
-	"cardinal/internal/log"
 )
 
 // NetworkPolicy represents a network segmentation policy.
@@ -26,148 +26,212 @@ type NetworkRule struct {
 	Action      string `json:"action"` // allow, deny
 }
 
-// DefaultIsolationPolicy returns a policy that isolates containers from each other.
-func DefaultIsolationPolicy() *NetworkPolicy {
-	return &NetworkPolicy{
-		Name:        "default-isolation",
-		Description: "Default policy: deny all inter-container traffic",
-		Ingress: []NetworkRule{
-			{Protocol: "tcp", Port: 80, Action: "allow"},
-			{Protocol: "tcp", Port: 443, Action: "allow"},
-		},
-		Egress: []NetworkRule{
-			{Protocol: "tcp", Action: "allow"}, // Allow all outbound TCP
-			{Protocol: "udp", Action: "allow"}, // Allow all outbound UDP
-		},
-	}
-}
-
-// ApplyNetworkPolicy applies a network policy using iptables rules.
-func ApplyNetworkPolicy(policy *NetworkPolicy) error {
-	if policy == nil {
-		return fmt.Errorf("policy is nil")
-	}
-
-	// Create a custom chain for this policy
-	chainName := fmt.Sprintf("CARDINAL-%s", strings.ToUpper(policy.Name))
-	if err := createChain(chainName); err != nil {
-		return fmt.Errorf("create chain %s: %w", chainName, err)
-	}
-
-	// Apply ingress rules
-	for _, rule := range policy.Ingress {
-		if err := applyRule(chainName, "INPUT", rule); err != nil {
-			log.Warn("apply ingress rule: %v", err)
-		}
-	}
-
-	// Apply egress rules
-	for _, rule := range policy.Egress {
-		if err := applyRule(chainName, "OUTPUT", rule); err != nil {
-			log.Warn("apply egress rule: %v", err)
-		}
-	}
-
-	// Add default deny rule at the end of the chain
-	if err := addDefaultDeny(chainName); err != nil {
-		log.Warn("add default deny: %v", err)
-	}
-
-	return nil
-}
-
-// RemoveNetworkPolicy removes a network policy.
-func RemoveNetworkPolicy(policyName string) error {
-	chainName := fmt.Sprintf("CARDINAL-%s", strings.ToUpper(policyName))
-
-	// Flush the chain
-	if err := flushChain(chainName); err != nil {
-		return fmt.Errorf("flush chain %s: %w", chainName, err)
-	}
-
-	// Delete the chain
-	if err := deleteChain(chainName); err != nil {
-		return fmt.Errorf("delete chain %s: %w", chainName, err)
-	}
-
-	return nil
-}
-
-// IsolateContainer isolates a container from all other containers.
+// IsolateContainer isolates a container on the built-in bridge.
 func IsolateContainer(containerID string) error {
-	return applyContainerIsolation(containerID, true)
+	return IsolateContainerOnBridge(containerID, BridgeName)
 }
 
-// UnisolateContainer removes isolation from a container.
+// IsolateContainerOnBridge isolates a container from peers on its bridge.
+func IsolateContainerOnBridge(containerID, bridge string) error {
+	return applyContainerIsolation(containerID, bridge, true)
+}
+
+// UnisolateContainer removes isolation from the built-in bridge.
 func UnisolateContainer(containerID string) error {
-	return applyContainerIsolation(containerID, false)
+	return UnisolateContainerOnBridge(containerID, BridgeName)
 }
 
-// applyContainerIsolation applies or removes container isolation.
-func applyContainerIsolation(containerID string, isolate bool) error {
-	short := networkShortID(containerID)
-	iface := fmt.Sprintf("ve%s", short)
+// UnisolateContainerOnBridge removes isolation from the selected bridge.
+func UnisolateContainerOnBridge(containerID, bridge string) error {
+	return applyContainerIsolation(containerID, bridge, false)
+}
 
-	if isolate {
-		// Block all traffic from this container to other containers
-		rules := []string{
-			"-A", "FORWARD", "-i", iface, "-o", BridgeName, "-j", "DROP",
-			"-A", "FORWARD", "-i", BridgeName, "-o", iface, "-j", "DROP",
-		}
-		if err := exec.Command("iptables", rules...).Run(); err != nil {
-			return fmt.Errorf("add isolation rules: %w", err)
-		}
-	} else {
-		// Remove isolation rules
-		rules := []string{
-			"-D", "FORWARD", "-i", iface, "-o", BridgeName, "-j", "DROP",
-			"-D", "FORWARD", "-i", BridgeName, "-o", iface, "-j", "DROP",
-		}
-		if err := exec.Command("iptables", rules...).Run(); err != nil {
-			return fmt.Errorf("remove isolation rules: %w", err)
+func safeNetworkShortID(containerID string) (string, error) {
+	if !regexp.MustCompile(`^[a-fA-F0-9]{12,64}$`).MatchString(containerID) {
+		return "", fmt.Errorf("invalid container ID %q", containerID)
+	}
+	return networkShortID(containerID), nil
+}
+
+func applyContainerIsolation(containerID, bridge string, isolate bool) error {
+	if !regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`).MatchString(bridge) {
+		return fmt.Errorf("invalid bridge name %q", bridge)
+	}
+	short, err := safeNetworkShortID(containerID)
+	if err != nil {
+		return err
+	}
+	iface := fmt.Sprintf("ve%s", short)
+	for _, rule := range [][]string{
+		{"FORWARD", "-i", iface, "-o", bridge, "-j", "DROP"},
+		{"FORWARD", "-i", bridge, "-o", iface, "-j", "DROP"},
+	} {
+		check := append([]string{"-C"}, rule...)
+		if isolate {
+			if err := exec.Command("iptables", check...).Run(); err == nil {
+				continue
+			}
+			if err := exec.Command("iptables", append([]string{"-A"}, rule...)...).Run(); err != nil {
+				return fmt.Errorf("add isolation rule: %w", err)
+			}
+		} else if err := exec.Command("iptables", append([]string{"-D"}, rule...)...).Run(); err != nil {
+			// Already absent is the desired state.
+			if err := exec.Command("iptables", append([]string{"-C"}, rule...)...).Run(); err == nil {
+				return fmt.Errorf("remove isolation rule: %w", err)
+			}
 		}
 	}
-
 	return nil
 }
 
-// AllowContainerCommunication allows communication between two containers.
+// AllowContainerCommunication inserts explicit exceptions before the default
+// inter-container isolation policy. The interface names are never shell input.
 func AllowContainerCommunication(containerID1, containerID2 string) error {
-	short1 := networkShortID(containerID1)
-	short2 := networkShortID(containerID2)
-
-	iface1 := fmt.Sprintf("ve%s", short1)
-	iface2 := fmt.Sprintf("ve%s", short2)
-
-	// Allow traffic between the two containers
-	rules := []string{
-		"-I", "FORWARD", "-i", iface1, "-o", iface2, "-j", "ACCEPT",
-		"-I", "FORWARD", "-i", iface2, "-o", iface1, "-j", "ACCEPT",
-	}
-
-	return exec.Command("iptables", rules...).Run()
+	return setCommunication(containerID1, containerID2, "ACCEPT")
 }
 
-// DenyContainerCommunication denies communication between two containers.
+// DenyContainerCommunication installs explicit deny rules ahead of the policy
+// chain, so a later broad allow cannot override this decision.
 func DenyContainerCommunication(containerID1, containerID2 string) error {
-	short1 := networkShortID(containerID1)
-	short2 := networkShortID(containerID2)
+	return setCommunication(containerID1, containerID2, "DROP")
+}
 
+func setCommunication(containerID1, containerID2, target string) error {
+	short1, err := safeNetworkShortID(containerID1)
+	if err != nil {
+		return err
+	}
+	short2, err := safeNetworkShortID(containerID2)
+	if err != nil {
+		return err
+	}
 	iface1 := fmt.Sprintf("ve%s", short1)
 	iface2 := fmt.Sprintf("ve%s", short2)
-
-	// Deny traffic between the two containers
-	rules := []string{
-		"-I", "FORWARD", "-i", iface1, "-o", iface2, "-j", "DROP",
-		"-I", "FORWARD", "-i", iface2, "-o", iface1, "-j", "DROP",
+	for _, rule := range [][]string{
+		{"FORWARD", "-i", iface1, "-o", iface2, "-j", target},
+		{"FORWARD", "-i", iface2, "-o", iface1, "-j", target},
+	} {
+		check := append([]string{"-C"}, rule...)
+		if exec.Command("iptables", check...).Run() == nil {
+			continue
+		}
+		if err := exec.Command("iptables", append([]string{"-I"}, rule...)...).Run(); err != nil {
+			return fmt.Errorf("set communication rule: %w", err)
+		}
 	}
+	return nil
+}
 
-	return exec.Command("iptables", rules...).Run()
+// containerPolicyChain names the per-container chain. The name is derived from
+// the validated short ID, so it is never shell input and stays under the
+// 28-character iptables chain limit.
+func containerPolicyChain(short string) string {
+	return "CARDINAL-C-" + strings.ToUpper(short)
+}
+
+func iptablesOK(args ...string) bool {
+	return exec.Command("iptables", args...).Run() == nil
+}
+
+func chainExists(chain string) bool {
+	return iptablesOK("-S", chain)
+}
+
+// ApplyContainerPolicy installs a policy scoped to one container's veth
+// interface. Traffic from or to other containers never enters this chain, so
+// one container's policy cannot break forwarding for the rest of the host.
+// The chain ends in a default DROP; established return traffic is accepted.
+// Any previous policy for the container is replaced. On any failure the
+// partial policy is removed and the error is returned (fail closed).
+func ApplyContainerPolicy(containerID string, policy *NetworkPolicy) error {
+	if err := ValidateContainerPolicy(policy); err != nil {
+		return err
+	}
+	short, err := safeNetworkShortID(containerID)
+	if err != nil {
+		return err
+	}
+	iface := "ve" + short
+	chain := containerPolicyChain(short)
+
+	if err := DetachContainerPolicy(containerID); err != nil {
+		return fmt.Errorf("clear previous container policy: %w", err)
+	}
+	if err := exec.Command("iptables", "-N", chain).Run(); err != nil {
+		return fmt.Errorf("create chain %s: %w", chain, err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = DetachContainerPolicy(containerID)
+		}
+	}()
+
+	steps := [][]string{
+		{"-A", chain, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"},
+	}
+	for _, rule := range policy.Ingress {
+		spec, _ := ruleSpec(rule)
+		steps = append(steps, append([]string{"-A", chain, "-o", iface}, spec...))
+	}
+	for _, rule := range policy.Egress {
+		spec, _ := ruleSpec(rule)
+		steps = append(steps, append([]string{"-A", chain, "-i", iface}, spec...))
+	}
+	steps = append(steps, []string{"-A", chain, "-j", "DROP"})
+	for _, step := range steps {
+		if err := exec.Command("iptables", step...).Run(); err != nil {
+			return fmt.Errorf("install container policy rule: %w", err)
+		}
+	}
+	for _, direction := range []string{"-i", "-o"} {
+		attach := []string{"FORWARD", direction, iface, "-j", chain}
+		if err := exec.Command("iptables", append([]string{"-I"}, attach...)...).Run(); err != nil {
+			return fmt.Errorf("attach container policy: %w", err)
+		}
+		if !iptablesOK(append([]string{"-C"}, attach...)...) {
+			return fmt.Errorf("verify container policy attachment on %s", iface)
+		}
+	}
+	ok = true
+	return nil
+}
+
+// DetachContainerPolicy removes a container's FORWARD attachments and its
+// chain. It is idempotent and is also used before applying a replacement.
+func DetachContainerPolicy(containerID string) error {
+	short, err := safeNetworkShortID(containerID)
+	if err != nil {
+		return err
+	}
+	iface := "ve" + short
+	chain := containerPolicyChain(short)
+	for _, direction := range []string{"-i", "-o"} {
+		attach := []string{"FORWARD", direction, iface, "-j", chain}
+		for i := 0; i < 16 && iptablesOK(append([]string{"-C"}, attach...)...); i++ {
+			if err := exec.Command("iptables", append([]string{"-D"}, attach...)...).Run(); err != nil {
+				return fmt.Errorf("detach container policy: %w", err)
+			}
+		}
+	}
+	if !chainExists(chain) {
+		return nil
+	}
+	if err := exec.Command("iptables", "-F", chain).Run(); err != nil {
+		return fmt.Errorf("flush %s: %w", chain, err)
+	}
+	if err := exec.Command("iptables", "-X", chain).Run(); err != nil {
+		return fmt.Errorf("delete %s: %w", chain, err)
+	}
+	return nil
 }
 
 // GetContainerFirewallRules returns the current firewall rules for a container.
 func GetContainerFirewallRules(containerID string) ([]string, error) {
-	short := networkShortID(containerID)
+	short, err := safeNetworkShortID(containerID)
+	if err != nil {
+		return nil, err
+	}
 	iface := fmt.Sprintf("ve%s", short)
 
 	out, err := exec.Command("iptables", "-L", "FORWARD", "-n", "-v", "--line-numbers").Output()
@@ -185,68 +249,80 @@ func GetContainerFirewallRules(containerID string) ([]string, error) {
 	return rules, nil
 }
 
-// createChain creates a new iptables chain.
-func createChain(name string) error {
-	// Check if chain exists
-	if err := exec.Command("iptables", "-N", name).Run(); err != nil {
-		// Chain might already exist, try to flush
-		if err := flushChain(name); err != nil {
-			return err
-		}
+// policyProtocols lists the protocols a network rule may name.
+var policyProtocols = map[string]bool{"tcp": true, "udp": true, "sctp": true, "dccp": true, "icmp": true, "all": true}
+
+func validateRuleAddress(value, field string) error {
+	if value == "" {
+		return nil
+	}
+	if net.ParseIP(value) != nil {
+		return nil
+	}
+	if _, _, err := net.ParseCIDR(value); err != nil {
+		return fmt.Errorf("invalid %s address %q", field, value)
 	}
 	return nil
 }
 
-// flushChain flushes all rules from a chain.
-func flushChain(name string) error {
-	return exec.Command("iptables", "-F", name).Run()
-}
-
-// deleteChain deletes an iptables chain.
-func deleteChain(name string) error {
-	return exec.Command("iptables", "-X", name).Run()
-}
-
-// applyRule applies a single network rule.
-func applyRule(chainName, table string, rule NetworkRule) error {
-	args := []string{"-A", chainName}
-
-	// Protocol
-	if rule.Protocol != "" {
-		args = append(args, "-p", rule.Protocol)
+// ruleSpec validates a rule and returns its iptables match and target
+// arguments. Validation runs before any firewall mutation, so a malformed
+// rule can never leave a partially applied policy behind.
+func ruleSpec(rule NetworkRule) ([]string, error) {
+	if err := validateRuleAddress(rule.Source, "source"); err != nil {
+		return nil, err
 	}
-
-	// Port
+	if err := validateRuleAddress(rule.Destination, "destination"); err != nil {
+		return nil, err
+	}
+	protocol := rule.Protocol
+	if protocol == "" {
+		protocol = "all"
+	}
+	if !policyProtocols[protocol] {
+		return nil, fmt.Errorf("unsupported protocol %q", rule.Protocol)
+	}
+	if rule.Port != 0 && (rule.Port < 1 || rule.Port > 65535 || protocol == "icmp" || protocol == "all") {
+		return nil, fmt.Errorf("invalid port %d for protocol %q", rule.Port, protocol)
+	}
+	args := []string{"-p", protocol}
 	if rule.Port > 0 {
 		args = append(args, "--dport", fmt.Sprintf("%d", rule.Port))
 	}
-
-	// Source
 	if rule.Source != "" {
 		args = append(args, "-s", rule.Source)
 	}
-
-	// Destination
 	if rule.Destination != "" {
 		args = append(args, "-d", rule.Destination)
 	}
-
-	// Action
 	switch rule.Action {
 	case "allow":
 		args = append(args, "-j", "ACCEPT")
 	case "deny", "drop":
 		args = append(args, "-j", "DROP")
 	default:
-		args = append(args, "-j", "ACCEPT")
+		return nil, fmt.Errorf("invalid network rule action %q", rule.Action)
 	}
-
-	return exec.Command("iptables", args...).Run()
+	return args, nil
 }
 
-// addDefaultDeny adds a default deny rule at the end of a chain.
-func addDefaultDeny(chainName string) error {
-	return exec.Command("iptables", "-A", chainName, "-j", "DROP").Run()
+// ValidateContainerPolicy checks every rule of a per-container policy without
+// touching the firewall.
+func ValidateContainerPolicy(policy *NetworkPolicy) error {
+	if policy == nil {
+		return fmt.Errorf("policy is nil")
+	}
+	for _, rule := range policy.Ingress {
+		if _, err := ruleSpec(rule); err != nil {
+			return fmt.Errorf("ingress rule: %w", err)
+		}
+	}
+	for _, rule := range policy.Egress {
+		if _, err := ruleSpec(rule); err != nil {
+			return fmt.Errorf("egress rule: %w", err)
+		}
+	}
+	return nil
 }
 
 // ListContainerPolicies returns all network policies applied to a container.
@@ -257,7 +333,10 @@ func ListContainerPolicies(containerID string) ([]string, error) {
 		return nil, err
 	}
 
-	short := networkShortID(containerID)
+	short, err := safeNetworkShortID(containerID)
+	if err != nil {
+		return nil, err
+	}
 	var policies []string
 
 	for _, line := range strings.Split(string(out), "\n") {
@@ -267,38 +346,4 @@ func ListContainerPolicies(containerID string) ([]string, error) {
 	}
 
 	return policies, nil
-}
-
-// SetupNetworkSegmentation sets up basic network segmentation.
-func SetupNetworkSegmentation() error {
-	// Create a chain for inter-container traffic
-	chainName := "CARDINAL-INTER-CONTAINER"
-	if err := createChain(chainName); err != nil {
-		return fmt.Errorf("create inter-container chain: %w", err)
-	}
-
-	// Add the chain to the FORWARD chain
-	// Insert at the beginning to ensure it's evaluated first
-	if err := exec.Command("iptables", "-I", "FORWARD", "1", "-j", chainName).Run(); err != nil {
-		return fmt.Errorf("add chain to FORWARD: %w", err)
-	}
-
-	// Default: allow all inter-container traffic (can be restricted per-policy)
-	if err := exec.Command("iptables", "-A", chainName, "-i", BridgeName, "-o", BridgeName, "-j", "ACCEPT").Run(); err != nil {
-		return fmt.Errorf("add default allow rule: %w", err)
-	}
-
-	return nil
-}
-
-// TeardownNetworkSegmentation removes network segmentation rules.
-func TeardownNetworkSegmentation() error {
-	// Remove the chain from FORWARD
-	_ = exec.Command("iptables", "-D", "FORWARD", "-j", "CARDINAL-INTER-CONTAINER").Run()
-
-	// Flush and delete the chain
-	_ = flushChain("CARDINAL-INTER-CONTAINER")
-	_ = deleteChain("CARDINAL-INTER-CONTAINER")
-
-	return nil
 }

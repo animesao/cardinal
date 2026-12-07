@@ -60,6 +60,25 @@ download() {
   return 1
 }
 
+
+# Verify the keyless-signed manifest before trusting any artifact digest.
+verify_release_artifact() {
+  local artifact="$1" base="$2" tag="$3" name expected actual
+  command -v cosign >/dev/null 2>&1 || { err "cosign is required to verify release signatures"; }
+  name="$(basename "$artifact")"
+  curl -fsSL --connect-timeout 15 --max-time 120 "$base/SHA256SUMS.txt" -o "$TMP_SUMS" || err "download checksum manifest failed"
+  curl -fsSL --connect-timeout 15 --max-time 120 "$base/SHA256SUMS.txt.bundle" -o "$TMP_SUMS.bundle" || err "download signature bundle failed"
+  cosign verify-blob --bundle "$TMP_SUMS.bundle" \
+    --certificate-identity "https://github.com/animesao/cardinal/.github/workflows/build.yml@refs/tags/$tag" \
+    --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$TMP_SUMS" >/dev/null \
+    || err "release manifest signature verification failed"
+  expected="$(awk -v name="$name" 'NF == 2 && $2 == name { print $1 }' "$TMP_SUMS")"
+  case "$expected" in ''|*[!0-9a-fA-F]*) err "no valid checksum entry for $name";; esac
+  [ "${#expected}" -eq 64 ] || err "invalid checksum for $name"
+  actual="$(sha256sum "$artifact" | awk '{print $1}')"
+  [ "$actual" = "$expected" ] || err "checksum mismatch for $name"
+}
+
 # ---- OS / arch detection ----
 [[ -f /etc/os-release ]] || err "Cannot detect OS — /etc/os-release not found"
 # shellcheck disable=SC1091
@@ -221,46 +240,18 @@ log "Downloading cardinal ${LATEST_TAG} (${ARCH})..."
 download "https://github.com/${REPO}/releases/download/${LATEST_TAG}/${ARCHIVE_NAME}" "$TMP_ARCHIVE" \
   || err "Download failed: ${ARCHIVE_NAME}"
 
-# SHA256 verification against the release checksums file on GitHub
-if download "https://github.com/${REPO}/releases/download/${LATEST_TAG}/cardinal_${VERSION}_checksums.txt" "$TMP_SUMS"; then
-  EXPECTED="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+${ARCHIVE_NAME}$" "$TMP_SUMS" | awk '{print $1}' || true)"
-  if [[ -n "$EXPECTED" ]]; then
-    ACTUAL="$(sha256sum "$TMP_ARCHIVE" | awk '{print $1}')"
-    if [[ "$ACTUAL" != "$EXPECTED" ]]; then
-      err "SHA256 mismatch: expected ${EXPECTED}, got ${ACTUAL}"
-    fi
-    log "SHA256 verified: ${ACTUAL:0:16}…"
-  else
-    warn "Checksum for ${ARCHIVE_NAME} not found in checksums file — skipping verification"
-  fi
-else
-  warn "Could not download checksums file — skipping SHA256 verification"
-fi
+# Authenticity is mandatory: the manifest's keyless signature is checked
+# before any archive digest is trusted. Install cosign from a trusted source
+# (for example the pinned sigstore/cosign-installer action) before running.
+verify_release_artifact "$TMP_ARCHIVE" "https://github.com/${REPO}/releases/download/${LATEST_TAG}" "$LATEST_TAG"
 
 # Extract (archive contains binary named 'cardinal')
 tar -xzf "$TMP_ARCHIVE" -C "$TMP_DIR" cardinal
 install -m 0755 "$TMP_DIR/cardinal" "$CARDINAL_BIN"
 
-# Verify
+# Verify; never silently substitute a moving source branch for a release.
 if ! "$CARDINAL_BIN" --version >/dev/null 2>&1; then
-  warn "Binary failed to run (likely glibc mismatch). Building from source..."
-
-  if command -v go >/dev/null 2>&1; then
-    log "Building cardinal from source..."
-    SRC_DIR="$(mktemp -d -t cardinal-src.XXXXXX)"
-    if ! timeout 240 git clone --depth 1 "https://github.com/${REPO}.git" "$SRC_DIR" 2>/dev/null; then
-      rm -rf "$SRC_DIR"
-      err "Git clone failed"
-    fi
-    (
-      cd "$SRC_DIR"
-      CGO_ENABLED=0 go build -tags netgo -installsuffix netgo -ldflags="-s -w" -o cardinal .
-    )
-    install -m 0755 "$SRC_DIR/cardinal" "$CARDINAL_BIN"
-    rm -rf "$SRC_DIR"
-  else
-    err "Binary not runnable and Go not installed — install Go and re-run"
-  fi
+  err "Binary failed to run. Use a compatible release or an explicit source build pinned by commit."
 fi
 
 log "cardinal installed: $("$CARDINAL_BIN" --version 2>/dev/null || echo 'ok')"

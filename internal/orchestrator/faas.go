@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -129,7 +131,8 @@ func GetFunction(name string) (*Function, error) {
 	if !ok {
 		return nil, fmt.Errorf("function %q not found", name)
 	}
-	return fn, nil
+	copy := *fn
+	return &copy, nil
 }
 
 // RemoveFunction removes a deployed function
@@ -146,7 +149,7 @@ func RemoveFunction(ctx context.Context, name string) error {
 		return fmt.Errorf("function %q not found", name)
 	}
 
-	scaleDownFunction(ctx, fn)
+	scaleDownFunctionLocked(ctx, fn)
 
 	delete(allFunctions, name)
 	if err := saveFunctions(); err != nil {
@@ -163,20 +166,22 @@ func InvokeFunction(ctx context.Context, name string, payload []byte) ([]byte, e
 		return nil, err
 	}
 
+	// Serialize the active-count check and scaling transition. Otherwise two
+	// first invocations both observe zero and create duplicate replicas.
 	fnLock.Lock()
 	fn.LastUsed = time.Now()
-	fnLock.Unlock()
-
 	if fn.ActiveContainers == 0 {
 		replicas := fn.Replicas
 		if replicas < 1 {
 			replicas = 1
 		}
-		if err := scaleUpFunction(ctx, fn, replicas); err != nil {
+		if err := scaleUpFunctionLocked(ctx, fn, replicas); err != nil {
+			fnLock.Unlock()
 			FaaSInvokeErrors.WithLabelValues(name, "scale_up").Inc()
 			return nil, fmt.Errorf("scale up function %s: %w", name, err)
 		}
 	}
+	fnLock.Unlock()
 
 	invokeStart := time.Now()
 	result, err := forwardToFunction(ctx, fn, payload)
@@ -221,23 +226,26 @@ func gcFunctions(ctx context.Context) {
 	}
 	fnLock.RUnlock()
 
-	for _, fn := range fns {
+	for _, snapshot := range fns {
 		if ctx.Err() != nil {
 			return
 		}
-		if fn.ActiveContainers > fn.Replicas {
-			scaleDownFunction(ctx, fn)
+		fnLock.RLock()
+		fn := allFunctions[snapshot.Name]
+		if fn == nil {
+			fnLock.RUnlock()
+			continue
 		}
-		if fn.IdleTimeout > 0 && fn.ActiveContainers > 0 && !fn.LastUsed.IsZero() {
-			if time.Since(fn.LastUsed) > time.Duration(fn.IdleTimeout)*time.Second {
-				log.Info("[faas] scaling down %s (idle for >%ds)", fn.Name, fn.IdleTimeout)
-				scaleDownFunction(ctx, fn)
-			}
+		active, replicas, idleTimeout, lastUsed := fn.ActiveContainers, fn.Replicas, fn.IdleTimeout, fn.LastUsed
+		fnLock.RUnlock()
+		if active > replicas || (idleTimeout > 0 && active > 0 && !lastUsed.IsZero() && time.Since(lastUsed) > time.Duration(idleTimeout)*time.Second) {
+			log.Info("[faas] scaling down %s", snapshot.Name)
+			scaleDownFunction(ctx, snapshot)
 		}
 	}
 }
 
-func scaleUpFunction(ctx context.Context, fn *Function, count int) error {
+func scaleUpFunctionLocked(ctx context.Context, fn *Function, count int) error {
 	if err := ctx.Err(); err != nil {
 		ScaleUpErrors.WithLabelValues(fn.Name, "function").Inc()
 		return err
@@ -379,6 +387,12 @@ func hasIDInSlice(ids []string, id string) bool {
 }
 
 func scaleDownFunction(ctx context.Context, fn *Function) {
+	fnLock.Lock()
+	defer fnLock.Unlock()
+	scaleDownFunctionLocked(ctx, fn)
+}
+
+func scaleDownFunctionLocked(ctx context.Context, fn *Function) {
 	start := time.Now()
 	containers := functionContainers[fn.Name]
 	removed := 0
@@ -404,8 +418,13 @@ func scaleDownFunction(ctx context.Context, fn *Function) {
 	RecordScaleDown(fn.Name, "function", time.Since(start).Seconds(), nil)
 }
 
+const maxFunctionResponseSize = 32 << 20 // 32 MB
+
 func forwardToFunction(ctx context.Context, fn *Function, payload []byte) ([]byte, error) {
-	containers := functionContainers[fn.Name]
+	fnLock.RLock()
+	containers := append([]string(nil), functionContainers[fn.Name]...)
+	timeout := time.Duration(fn.Timeout) * time.Second
+	fnLock.RUnlock()
 	if len(containers) == 0 {
 		return nil, fmt.Errorf("no active containers for function %s", fn.Name)
 	}
@@ -420,10 +439,13 @@ func forwardToFunction(ctx context.Context, fn *Function, payload []byte) ([]byt
 		port = 8080
 	}
 
-	targetURL := fmt.Sprintf("http://%s:%d", c.IP, port)
-	if c.IP == "" {
-		targetURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+	if net.ParseIP(c.IP) == nil {
+		return nil, fmt.Errorf("function container has no valid IP address")
 	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	targetURL := fmt.Sprintf("http://%s:%d", c.IP, port)
 
 	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(payload))
 	if err != nil {
@@ -431,17 +453,28 @@ func forwardToFunction(ctx context.Context, fn *Function, payload []byte) ([]byt
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("forward request to %s: %w", targetURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	result, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("function returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
+	}
+	result, err := io.ReadAll(io.LimitReader(resp.Body, maxFunctionResponseSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
-
+	if len(result) > maxFunctionResponseSize {
+		return nil, fmt.Errorf("function response exceeds %d bytes", maxFunctionResponseSize)
+	}
 	return result, nil
 }
 
@@ -449,6 +482,9 @@ func forwardToFunction(ctx context.Context, fn *Function, payload []byte) ([]byt
 
 func loadFunctions() error {
 	dir := filepath.Join(state.DataDir(), FunctionStateDir)
+	if loadedFunctionsDir == dir && loadedFunctionsFile {
+		return nil
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -519,18 +555,24 @@ func CleanIdleFunctions(ctx context.Context) {
 	}
 	fnLock.RUnlock()
 
-	for _, fn := range fns {
+	for _, snapshot := range fns {
 		if ctx.Err() != nil {
 			return
 		}
-		if fn.IdleTimeout > 0 && fn.ActiveContainers > 0 && !fn.LastUsed.IsZero() {
-			if time.Since(fn.LastUsed) > time.Duration(fn.IdleTimeout)*time.Second {
-				log.Info("[faas] auto-scaling down %s (idle)", fn.Name)
-				scaleDownFunction(ctx, fn)
-			}
+		fnLock.RLock()
+		fn := allFunctions[snapshot.Name]
+		if fn == nil {
+			fnLock.RUnlock()
+			continue
 		}
-		if fn.ActiveContainers > fn.Replicas {
-			scaleDownFunction(ctx, fn)
+		active, replicas, idleTimeout, lastUsed := fn.ActiveContainers, fn.Replicas, fn.IdleTimeout, fn.LastUsed
+		fnLock.RUnlock()
+		if idleTimeout > 0 && active > 0 && !lastUsed.IsZero() && time.Since(lastUsed) > time.Duration(idleTimeout)*time.Second {
+			log.Info("[faas] auto-scaling down %s (idle)", snapshot.Name)
+			scaleDownFunction(ctx, snapshot)
+		}
+		if active > replicas {
+			scaleDownFunction(ctx, snapshot)
 		}
 	}
 }

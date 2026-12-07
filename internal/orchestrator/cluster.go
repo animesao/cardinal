@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -155,15 +156,23 @@ func JoinCluster(peerAddr string, bindAddr string, bindPort int) error {
 		"api_port":  bindPort,
 	})
 
+	peerURL, err := parseClusterPeerURL(peerAddr)
+	if err != nil {
+		return err
+	}
+	client, err := ClusterHTTPClient(peerURL.Hostname())
+	if err != nil {
+		return err
+	}
 	req, err := http.NewRequest(http.MethodPost,
-		fmt.Sprintf("http://%s/cluster/join", peerAddr),
+		peerURL.String()+"/cluster/join",
 		strings.NewReader(string(reqBody)))
 	if err != nil {
 		return fmt.Errorf("create join request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	setClusterAuth(req)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("join request to %s: %w", peerAddr, err)
 	}
@@ -179,7 +188,7 @@ func JoinCluster(peerAddr string, bindAddr string, bindPort int) error {
 		Nodes       map[string]*Node    `json:"nodes"`
 		Services    map[string]*Service `json:"services"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&clusterInfo); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&clusterInfo); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 
@@ -191,9 +200,22 @@ func JoinCluster(peerAddr string, bindAddr string, bindPort int) error {
 	clusterConf.BindPort = bindPort
 	clusterConf.CreatedAt = time.Now()
 
+	if clusterInfo.ClusterID == "" {
+		return fmt.Errorf("join response is missing cluster identity")
+	}
 	for id, n := range clusterInfo.Nodes {
+		if err := validateClusterNodeID(id); err != nil {
+			return err
+		}
+		if n == nil || n.ID != id {
+			return fmt.Errorf("invalid node entry %q", id)
+		}
+		if err := validateNodeAddress(n, peerURL.Hostname()); err != nil {
+			return err
+		}
 		clusterConf.Nodes[id] = n
 	}
+	rememberTrustedNodes(clusterInfo.Nodes)
 	for name, s := range clusterInfo.Services {
 		clusterConf.Services[name] = s
 	}
@@ -226,17 +248,8 @@ func LeaveCluster() error {
 		if id == clusterConf.NodeID {
 			continue
 		}
-		req, err := http.NewRequest(http.MethodPost,
-			fmt.Sprintf("http://%s:%d/cluster/leave", node.Address, node.APIPort),
-			strings.NewReader(fmt.Sprintf(`{"node_id":"%s"}`, clusterConf.NodeID)))
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		setClusterAuth(req)
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
+		if _, err := clusterNodeRequest(node, http.MethodPost, "/cluster/leave", strings.NewReader(fmt.Sprintf(`{"node_id":%q}`, clusterConf.NodeID))); err != nil {
+			log.Warn("notify cluster peer %s: %v", node.ID, err)
 		}
 	}
 
@@ -309,39 +322,73 @@ func GetClusterInfo() *ClusterConfig {
 
 // ClusterHandler is the HTTP handler for cluster API requests
 func ClusterHandler(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodPost:
-		if strings.HasSuffix(r.URL.Path, "/join") {
-			handleJoin(w, r)
-		} else if strings.HasSuffix(r.URL.Path, "/leave") {
-			handleLeave(w, r)
-		} else if strings.HasSuffix(r.URL.Path, "/heartbeat") {
-			handleHeartbeat(w, r)
-		} else {
-			http.Error(w, "not found", http.StatusNotFound)
+	joining := r.URL.Path == "/cluster/join"
+	identity, err := ValidateClusterClientIdentity(r, joining)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	switch r.URL.Path {
+	case "/cluster/join":
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
-	case http.MethodGet:
+		handleJoinIdentity(w, r, identity)
+	case "/cluster/leave":
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handleLeaveIdentity(w, r, identity)
+	case "/cluster/heartbeat":
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handleHeartbeatIdentity(w, r, identity)
+	case "/cluster/info":
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		clusterLock.RLock()
+		defer clusterLock.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(clusterConf); err != nil {
 			log.Warn("encode cluster response: %v", err)
 		}
+	default:
+		http.NotFound(w, r)
 	}
 }
 
-func handleJoin(w http.ResponseWriter, r *http.Request) {
+func handleJoinIdentity(w http.ResponseWriter, r *http.Request, identity string) {
 	var req struct {
 		NodeID   string `json:"node_id"`
 		NodeName string `json:"node_name"`
 		Address  string `json:"address"`
 		APIPort  int    `json:"api_port"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
+	if err := validateClusterNodeID(req.NodeID); err != nil || req.NodeID != identity {
+		http.Error(w, "node ID does not match client certificate", http.StatusForbidden)
+		return
+	}
+	if err := validateNodeAddress(&Node{Address: req.Address, APIPort: req.APIPort}, ""); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	clusterLock.Lock()
 	defer clusterLock.Unlock()
+	if clusterConf.ClusterID == "" {
+		http.Error(w, "cluster is not initialized", http.StatusConflict)
+		return
+	}
 
 	node := &Node{
 		ID:       req.NodeID,
@@ -373,15 +420,19 @@ func handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func handleLeave(w http.ResponseWriter, r *http.Request) {
+func handleLeaveIdentity(w http.ResponseWriter, r *http.Request, identity string) {
 	var req struct {
 		NodeID string `json:"node_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
+	if req.NodeID != identity {
+		http.Error(w, "node ID does not match client certificate", http.StatusForbidden)
+		return
+	}
 	clusterLock.Lock()
 	defer clusterLock.Unlock()
 
@@ -396,16 +447,20 @@ func handleLeave(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+func handleHeartbeatIdentity(w http.ResponseWriter, r *http.Request, identity string) {
 	var req struct {
 		NodeID   string `json:"node_id"`
 		MemAvail int64  `json:"mem_avail"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
+	if req.NodeID != identity {
+		http.Error(w, "node ID does not match client certificate", http.StatusForbidden)
+		return
+	}
 	clusterLock.Lock()
 	if n, ok := clusterConf.Nodes[req.NodeID]; ok {
 		n.LastSeen = time.Now()
@@ -434,17 +489,8 @@ func propagateHeartbeat(nodeID string) {
 
 	b, _ := json.Marshal(map[string]string{"node_id": nodeID})
 	for _, n := range nodes {
-		req, err := http.NewRequest(http.MethodPost,
-			fmt.Sprintf("http://%s:%d/cluster/heartbeat", n.Address, n.APIPort),
-			strings.NewReader(string(b)))
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		setClusterAuth(req)
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
+		if _, err := clusterNodeRequest(n, http.MethodPost, "/cluster/heartbeat", strings.NewReader(string(b))); err != nil {
+			log.Warn("propagate heartbeat to %s: %v", n.ID, err)
 		}
 	}
 }
@@ -480,17 +526,9 @@ func sendHeartbeat() {
 	clusterLock.RUnlock()
 
 	for _, peer := range peers {
-		req, err := http.NewRequest(http.MethodPost,
-			fmt.Sprintf("http://%s:%d/cluster/heartbeat", peer.Address, peer.APIPort),
-			strings.NewReader(fmt.Sprintf(`{"node_id":"%s","mem_avail":%d}`, myID, memAvail())))
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		setClusterAuth(req)
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
+		body := fmt.Sprintf(`{"node_id":%q,"mem_avail":%d}`, myID, memAvail())
+		if _, err := clusterNodeRequest(peer, http.MethodPost, "/cluster/heartbeat", strings.NewReader(body)); err != nil {
+			log.Warn("heartbeat to %s: %v", peer.ID, err)
 		}
 	}
 }
@@ -533,6 +571,9 @@ func loadClusterConfig() error {
 	clusterConf.BindAddr = cfg.BindAddr
 	clusterConf.BindPort = cfg.BindPort
 	clusterConf.CreatedAt = cfg.CreatedAt
+	// Restore peer trust from persisted membership so that IP-addressed
+	// members remain trusted across restarts.
+	rememberTrustedNodes(clusterConf.Nodes)
 	return nil
 }
 

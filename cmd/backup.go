@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,7 +43,10 @@ func Backup(args []string) {
 	case "status":
 		backupStatus(args[1:])
 	case "verify":
-		backupVerify(args[1:])
+		if err := backupVerify(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			exitFunc(1)
+		}
 	case "remove", "rm", "delete":
 		backupRemove(args[1:])
 	case "generate-key":
@@ -60,7 +65,8 @@ Commands:
   create <container> [-o file.tar.gz] [-e]  Archive container writable data and metadata
   list                                      List backups in the cardinal backup directory
   restore <container> <file.tar.gz>         Restore writable data into a stopped container
-  restore <container> <file.tar.gz> --rebind Restore data into a newly created container
+  restore <container> <file.tar.gz> [--rebind] [--allow-unverified]
+                                  Legacy unauthenticated restore requires explicit consent
   enable <container> [options]              Enable scheduled backups
   disable <container>                       Disable scheduled backups
   status <container>                        Show scheduled backup settings
@@ -80,6 +86,12 @@ Enable options:
 }
 
 func backupDir() string { return filepath.Join(state.DataDir(), "backups") }
+
+const (
+	maxBackupMetadataBytes = 1 << 20
+	maxBackupExtractBytes  = 1 << 40 // 1 TiB decompressed data per restore
+	maxBackupEntries       = 1_000_000
+)
 
 const (
 	defaultBackupInterval  = 24 * time.Hour
@@ -243,11 +255,6 @@ func backupCreate(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)
 	}
-	if err := writeBackupChecksum(output); err != nil {
-		_ = os.Remove(output)
-		fmt.Fprintf(os.Stderr, "Error writing checksum: %v\n", err)
-		exitFunc(1)
-	}
 	// Encrypt backup if requested
 	if encrypt {
 		enc, err := container.NewBackupEncryptorFromEnv()
@@ -263,15 +270,17 @@ func backupCreate(args []string) {
 			fmt.Fprintf(os.Stderr, "Error encrypting backup: %v\n", err)
 			exitFunc(1)
 		}
-		// Recalculate checksum for encrypted file
-		_ = os.Remove(backupChecksumPath(output))
-		if err := writeBackupChecksum(output); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not write encrypted checksum: %v\n", err)
-		}
 		fmt.Printf("Backup encrypted with AES-256-GCM\n")
 	}
+	if err := finalizeBackupIntegrity(output); err != nil {
+		_ = os.Remove(output)
+		_ = os.Remove(backupChecksumPath(output))
+		_ = os.Remove(backupMACPath(output))
+		fmt.Fprintf(os.Stderr, "Error writing backup authentication: %v\n", err)
+		exitFunc(1)
+	}
 	fmt.Printf("Created backup: %s (%d bytes)\n", output, fileSize(output))
-	fmt.Printf("Checksum: %s\n", backupChecksumPath(output))
+	fmt.Printf("Authentication: %s\n", backupMACPath(output))
 }
 
 func backupGenerateKey(args []string) {
@@ -406,7 +415,7 @@ func pruneAutomaticBackups(c *container.Container) error {
 	}
 	var backups []backupEntry
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) || !strings.HasSuffix(entry.Name(), ".tar.gz") {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) || (!strings.HasSuffix(entry.Name(), ".tar.gz") && !strings.HasSuffix(entry.Name(), ".tar.gz.enc")) {
 			continue
 		}
 		info, err := entry.Info()
@@ -423,6 +432,9 @@ func pruneAutomaticBackups(c *container.Container) error {
 	for _, entry := range backups[retention:] {
 		archivePath := filepath.Join(dir, entry.name)
 		if err := os.Remove(archivePath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Remove(backupMACPath(archivePath)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		if err := os.Remove(backupChecksumPath(archivePath)); err != nil && !os.IsNotExist(err) {
@@ -492,10 +504,6 @@ func performAutomaticBackup(c *container.Container) error {
 		_ = os.Remove(output)
 		return fmt.Errorf("create backup: %w", err)
 	}
-	if err := writeBackupChecksum(output); err != nil {
-		_ = os.Remove(output)
-		return fmt.Errorf("write backup checksum: %w", err)
-	}
 	// --encrypted-backup: автоматические бэкапы тоже шифруются.
 	//
 	// Раньше флаг сохранялся в состоянии контейнера, но НИГДЕ не
@@ -513,11 +521,12 @@ func performAutomaticBackup(c *container.Container) error {
 			_ = os.Remove(backupChecksumPath(output))
 			return fmt.Errorf("encrypt automatic backup: %w", err)
 		}
-		// Контрольная сумма считается по уже зашифрованному файлу.
+	}
+	if err := finalizeBackupIntegrity(output); err != nil {
+		_ = os.Remove(output)
 		_ = os.Remove(backupChecksumPath(output))
-		if err := writeBackupChecksum(output); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not write encrypted checksum: %v\n", err)
-		}
+		_ = os.Remove(backupMACPath(output))
+		return fmt.Errorf("write backup authentication: %w", err)
 	}
 	if err := pruneAutomaticBackups(c); err != nil {
 		return fmt.Errorf("prune backups: %w", err)
@@ -532,6 +541,9 @@ func performAutomaticBackup(c *container.Container) error {
 }
 
 func createContainerBackup(c *container.Container, output string) (retErr error) {
+	defer func() {
+		container.LogAuditEvent(container.AuditEventBackup, c.ID, c.Name, retErr == nil, &container.AuditDetails{Labels: map[string]string{"operation": "create", "archive": output}}, retErr)
+	}()
 	f, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("create archive: %w", err)
@@ -689,20 +701,26 @@ func backupList(args []string) {
 	}
 }
 
-func backupVerify(args []string) {
+func backupVerify(args []string) (retErr error) {
 	if len(args) < 1 {
 		fmt.Println("Usage: cardinal backup verify <file.tar.gz>")
 		exitFunc(1)
 	}
-	if _, err := os.Stat(backupChecksumPath(args[0])); os.IsNotExist(err) {
-		fmt.Printf("Backup is valid but unverified (no checksum sidecar): %s\n", args[0])
-		return
+	defer func() {
+		container.LogAuditEvent(container.AuditEventBackup, "", "", retErr == nil, &container.AuditDetails{Labels: map[string]string{"operation": "verify", "archive": args[0]}}, retErr)
+	}()
+	if err := verifyBackupMAC(args[0]); err != nil {
+		retErr = err
+		fmt.Fprintf(os.Stderr, "Backup verification failed: %v\n", err)
+		exitFunc(1)
 	}
 	if err := verifyBackupChecksum(args[0]); err != nil {
+		retErr = err
 		fmt.Fprintf(os.Stderr, "Backup verification failed: %v\n", err)
 		exitFunc(1)
 	}
 	fmt.Printf("Backup verified: %s\n", args[0])
+	return nil
 }
 
 func backupRemove(args []string) {
@@ -721,6 +739,10 @@ func backupRemove(args []string) {
 		} else {
 			fmt.Fprintf(os.Stderr, "Error removing backup: %v\n", err)
 		}
+		exitFunc(1)
+	}
+	if err := os.Remove(backupMACPath(archivePath)); err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "Error removing backup authentication: %v\n", err)
 		exitFunc(1)
 	}
 	if err := os.Remove(backupChecksumPath(archivePath)); err != nil && !os.IsNotExist(err) {
@@ -762,9 +784,16 @@ func backupRestore(args []string) {
 		exitFunc(1)
 	}
 	rebind := false
+	allowUnverified := false
 	for _, arg := range args[2:] {
-		if arg == "--rebind" {
+		switch arg {
+		case "--rebind":
 			rebind = true
+		case "--allow-unverified":
+			allowUnverified = true
+		default:
+			fmt.Fprintf(os.Stderr, "Error: unknown restore option %q\n", arg)
+			exitFunc(1)
 		}
 	}
 	c, err := container.Load(args[0])
@@ -776,7 +805,7 @@ func backupRestore(args []string) {
 		fmt.Fprintln(os.Stderr, "Error: stop the container before restoring a backup")
 		exitFunc(1)
 	}
-	if err := restoreContainerBackupWithOptions(c, args[1], rebind); err != nil {
+	if err := restoreContainerBackupWithOptions(c, args[1], rebind, allowUnverified); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)
 	}
@@ -787,12 +816,21 @@ func backupRestore(args []string) {
 	}
 }
 
-func restoreContainerBackupWithOptions(c *container.Container, archivePath string, rebind bool) error {
+func restoreContainerBackupWithOptions(c *container.Container, archivePath string, rebind, allowUnverified bool) (retErr error) {
+	defer func() {
+		container.LogAuditEvent(container.AuditEventRestore, c.ID, c.Name, retErr == nil, &container.AuditDetails{Labels: map[string]string{"archive": archivePath, "allow_unverified": strconv.FormatBool(allowUnverified)}}, retErr)
+	}()
+	if err := verifyBackupMAC(archivePath); err != nil {
+		if !allowUnverified || !errors.Is(err, errBackupUnverified) {
+			return fmt.Errorf("verify backup authentication: %w", err)
+		}
+		fmt.Fprintln(os.Stderr, "Warning: restoring an unauthenticated legacy backup because --allow-unverified was explicitly supplied")
+	}
 	if err := verifyBackupChecksum(archivePath); err != nil {
 		return fmt.Errorf("verify backup checksum: %w", err)
 	}
 	if !backupChecksumPresent(archivePath) {
-		fmt.Fprintln(os.Stderr, "Warning: no .sha256 sidecar — restoring UNVERIFIED archive (use `cardinal backup verify` first, or pass files you trust)")
+		fmt.Fprintln(os.Stderr, "Warning: no .sha256 corruption-detection sidecar; HMAC authentication is still enforced")
 	}
 	stage, err := os.MkdirTemp(state.DataDir(), ".cardinal-restore-")
 	if err != nil {
@@ -844,12 +882,36 @@ func restoreContainerBackupWithOptions(c *container.Container, archivePath strin
 }
 
 func extractBackupToStage(stage, archivePath string) ([]byte, error) {
+	return extractBackupToStageWithLimits(stage, archivePath, maxBackupExtractBytes, maxBackupEntries)
+}
+
+func extractBackupToStageWithLimits(stage, archivePath string, maxBytes int64, maxEntries int) ([]byte, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, fmt.Errorf("open backup: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	gz, err := gzip.NewReader(f)
+	var source io.Reader = f
+	if strings.HasSuffix(archivePath, ".enc") {
+		enc, err := container.NewBackupEncryptorFromEnv()
+		if err != nil {
+			return nil, fmt.Errorf("load backup encryption key: %w", err)
+		}
+		decrypted, err := os.CreateTemp(filepath.Dir(stage), ".cardinal-decrypted-*")
+		if err != nil {
+			return nil, err
+		}
+		decryptedPath := decrypted.Name()
+		defer func() { _ = decrypted.Close(); _ = os.Remove(decryptedPath) }()
+		if err := enc.DecryptReader(f, decrypted); err != nil {
+			return nil, fmt.Errorf("decrypt backup: %w", err)
+		}
+		if _, err := decrypted.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		source = decrypted
+	}
+	gz, err := gzip.NewReader(source)
 	if err != nil {
 		return nil, fmt.Errorf("gzip: %w", err)
 	}
@@ -857,6 +919,8 @@ func extractBackupToStage(stage, archivePath string) ([]byte, error) {
 
 	tr := tar.NewReader(gz)
 	var metadata []byte
+	var extracted int64
+	entries := 0
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -865,13 +929,20 @@ func extractBackupToStage(stage, archivePath string) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("tar: %w", err)
 		}
+		entries++
+		if entries > maxEntries || h.Size < 0 {
+			return nil, fmt.Errorf("backup entry count or size exceeds safety limit")
+		}
 		if h.Name == "container.json" {
 			if metadata != nil {
 				return nil, fmt.Errorf("duplicate container metadata")
 			}
-			metadata, err = io.ReadAll(io.LimitReader(tr, 1<<20))
+			metadata, err = io.ReadAll(io.LimitReader(tr, maxBackupMetadataBytes+1))
 			if err != nil {
 				return nil, fmt.Errorf("read metadata: %w", err)
+			}
+			if len(metadata) > maxBackupMetadataBytes {
+				return nil, fmt.Errorf("container metadata exceeds %d bytes", maxBackupMetadataBytes)
 			}
 			continue
 		}
@@ -929,6 +1000,10 @@ func extractBackupToStage(stage, archivePath string) ([]byte, error) {
 			// that cannot be meaningfully restored.
 			continue
 		}
+		if h.Size > maxBytes-extracted {
+			return nil, fmt.Errorf("backup expands beyond the %d-byte extraction limit", maxBytes)
+		}
+		extracted += h.Size
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 			return nil, err
 		}
@@ -1094,6 +1169,17 @@ func atomicRestoreSymlink(target, link string) error {
 	return nil
 }
 
+func finalizeBackupIntegrity(archivePath string) error {
+	if err := writeBackupChecksum(archivePath); err != nil {
+		return err
+	}
+	if err := writeBackupMAC(archivePath); err != nil {
+		_ = os.Remove(backupChecksumPath(archivePath))
+		return err
+	}
+	return nil
+}
+
 func backupChecksumPath(archivePath string) string {
 	return archivePath + ".sha256"
 }
@@ -1149,10 +1235,8 @@ func writeBackupChecksum(archivePath string) error {
 	return nil
 }
 
-// backupChecksumPresent reports whether a checksum sidecar exists next to
-// the archive. Missing sidecar = fail-open legacy path (see
-// verifyBackupChecksum): callers must warn loudly instead of restoring
-// silently.
+// backupChecksumPresent reports whether the optional corruption-detection
+// sidecar exists. Authenticity is enforced independently by the HMAC sidecar.
 func backupChecksumPresent(archivePath string) bool {
 	_, err := os.Stat(backupChecksumPath(archivePath))
 	return err == nil

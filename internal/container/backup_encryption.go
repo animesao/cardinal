@@ -3,11 +3,13 @@
 package container
 
 import (
+	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -35,6 +37,11 @@ const (
 	// соль + nonce + ciphertext. Старый формат (nonce + ciphertext, ключ
 	// из одного SHA-256) читается по-прежнему.
 	backupFormatV2 = "CARDBAK2"
+	backupFormatV3 = "CARDBAK3"
+
+	backupChunkSize       = 64 << 10
+	maxBackupDecryptBytes = 1 << 40 // 1 TiB authenticated plaintext ceiling
+	maxLegacyBackupBytes  = 1 << 30 // legacy whole-file GCM compatibility
 
 	// backupSaltSize — размер соли для вывода ключа (KDF).
 	backupSaltSize = 16
@@ -211,123 +218,236 @@ func (e *BackupEncryptor) Decrypt(data []byte) ([]byte, error) {
 	return gcm.Open(nil, nonce, ciphertext, nil)
 }
 
-// EncryptFile encrypts a file in-place.
+// EncryptFile encrypts a file in place using bounded-memory chunked GCM.
 func (e *BackupEncryptor) EncryptFile(path string) error {
-	data, err := os.ReadFile(path)
+	in, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("read file: %w", err)
 	}
-
-	encrypted, err := e.Encrypt(data)
-	if err != nil {
-		return fmt.Errorf("encrypt: %w", err)
-	}
-
-	// Write to temp file and rename for atomicity
+	defer func() { _ = in.Close() }()
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".cardinal-enc-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp: %w", err)
 	}
 	tmpPath := tmp.Name()
-
-	if _, err := tmp.Write(encrypted); err != nil {
+	remove := true
+	defer func() {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write encrypted: %w", err)
+		if remove {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := e.encryptStreamV3(in, tmp); err != nil {
+		return fmt.Errorf("encrypt: %w", err)
 	}
-
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync: %w", err)
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp: %w", err)
+		return err
 	}
-
 	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
 		return fmt.Errorf("rename: %w", err)
 	}
-
+	remove = false
 	return nil
 }
 
-// DecryptFile decrypts a file in-place.
+// DecryptFile decrypts a file in place. V3 is streamed; legacy V2 remains
+// readable with an explicit size ceiling.
 func (e *BackupEncryptor) DecryptFile(path string) error {
-	data, err := os.ReadFile(path)
+	in, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("read file: %w", err)
 	}
-
-	decrypted, err := e.Decrypt(data)
-	if err != nil {
-		return fmt.Errorf("decrypt: %w", err)
-	}
-
-	// Write to temp file and rename for atomicity
+	defer func() { _ = in.Close() }()
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".cardinal-dec-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp: %w", err)
 	}
 	tmpPath := tmp.Name()
-
-	if _, err := tmp.Write(decrypted); err != nil {
+	remove := true
+	defer func() {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("write decrypted: %w", err)
+		if remove {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := e.decryptStream(in, tmp); err != nil {
+		return fmt.Errorf("decrypt: %w", err)
 	}
-
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("sync: %w", err)
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp: %w", err)
+		return err
 	}
-
 	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
 		return fmt.Errorf("rename: %w", err)
 	}
-
+	remove = false
 	return nil
 }
 
-// EncryptReader encrypts data from a reader and writes to a writer.
+// EncryptReader writes the authenticated chunked V3 format with constant
+// memory use. Each chunk has a fresh nonce and an index AAD, preventing
+// chunk reordering, duplication, and truncation from being accepted.
 func (e *BackupEncryptor) EncryptReader(r io.Reader, w io.Writer) error {
-	// Read all data
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return fmt.Errorf("read: %w", err)
-	}
+	return e.encryptStreamV3(r, w)
+}
 
-	encrypted, err := e.Encrypt(data)
-	if err != nil {
-		return fmt.Errorf("encrypt: %w", err)
+func (e *BackupEncryptor) encryptStreamV3(r io.Reader, w io.Writer) error {
+	salt := make([]byte, backupSaltSize)
+	if _, err := rand.Read(salt); err != nil {
+		return err
 	}
+	key, err := e.derive(salt)
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(w, backupFormatV3); err != nil {
+		return err
+	}
+	if _, err := w.Write(salt); err != nil {
+		return err
+	}
+	buf := make([]byte, backupChunkSize)
+	var index uint64
+	for {
+		n, readErr := io.ReadFull(r, buf)
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			return readErr
+		}
+		if n > 0 {
+			if err := writeEncryptedChunk(w, gcm, index, buf[:n]); err != nil {
+				return err
+			}
+			index++
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	// An authenticated empty terminal record makes truncation detectable.
+	return writeEncryptedChunk(w, gcm, index, nil)
+}
 
-	_, err = w.Write(encrypted)
+func writeEncryptedChunk(w io.Writer, gcm cipher.AEAD, index uint64, plaintext []byte) error {
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	aad := make([]byte, 8)
+	binary.BigEndian.PutUint64(aad, index)
+	ciphertext := gcm.Seal(nil, nonce, plaintext, aad)
+	header := make([]byte, 4)
+	binary.BigEndian.PutUint32(header, uint32(len(ciphertext)))
+	if _, err := w.Write(nonce); err != nil {
+		return err
+	}
+	if _, err := w.Write(header); err != nil {
+		return err
+	}
+	_, err := w.Write(ciphertext)
 	return err
 }
 
-// DecryptReader decrypts data from a reader and writes to a writer.
+// DecryptReader decrypts either streamed V3 or bounded legacy V2 input.
 func (e *BackupEncryptor) DecryptReader(r io.Reader, w io.Writer) error {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return fmt.Errorf("read: %w", err)
-	}
+	return e.decryptStream(r, w)
+}
 
-	decrypted, err := e.Decrypt(data)
-	if err != nil {
-		return fmt.Errorf("decrypt: %w", err)
+func (e *BackupEncryptor) decryptStream(r io.Reader, w io.Writer) error {
+	reader := bufio.NewReader(r)
+	header, _ := reader.Peek(len(backupFormatV3))
+	if string(header) == backupFormatV3 {
+		return e.decryptStreamV3(reader, w)
 	}
-
-	_, err = w.Write(decrypted)
+	data, err := io.ReadAll(io.LimitReader(reader, maxLegacyBackupBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxLegacyBackupBytes {
+		return fmt.Errorf("legacy encrypted backup exceeds %d bytes", maxLegacyBackupBytes)
+	}
+	plaintext, err := e.Decrypt(data)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(plaintext)
 	return err
+}
+
+func (e *BackupEncryptor) decryptStreamV3(r io.Reader, w io.Writer) error {
+	magic := make([]byte, len(backupFormatV3))
+	if _, err := io.ReadFull(r, magic); err != nil {
+		return err
+	}
+	salt := make([]byte, backupSaltSize)
+	if _, err := io.ReadFull(r, salt); err != nil {
+		return err
+	}
+	key, err := e.derive(salt)
+	if err != nil {
+		return err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	var index uint64
+	var total int64
+	for {
+		nonce := make([]byte, gcm.NonceSize())
+		if _, err := io.ReadFull(r, nonce); err != nil {
+			return fmt.Errorf("read chunk nonce: %w", err)
+		}
+		lengthBytes := make([]byte, 4)
+		if _, err := io.ReadFull(r, lengthBytes); err != nil {
+			return fmt.Errorf("read chunk length: %w", err)
+		}
+		length := binary.BigEndian.Uint32(lengthBytes)
+		if length > backupChunkSize+GCMTagSize {
+			return fmt.Errorf("invalid encrypted chunk length %d", length)
+		}
+		ciphertext := make([]byte, int(length))
+		if _, err := io.ReadFull(r, ciphertext); err != nil {
+			return fmt.Errorf("read chunk ciphertext: %w", err)
+		}
+		aad := make([]byte, 8)
+		binary.BigEndian.PutUint64(aad, index)
+		plaintext, err := gcm.Open(nil, nonce, ciphertext, aad)
+		if err != nil {
+			return fmt.Errorf("authenticate chunk %d: %w", index, err)
+		}
+		index++
+		if len(plaintext) == 0 {
+			var trailing [1]byte
+			if n, err := r.Read(trailing[:]); n != 0 || err != io.EOF {
+				return fmt.Errorf("trailing data after authenticated backup")
+			}
+			return nil
+		}
+		total += int64(len(plaintext))
+		if total > maxBackupDecryptBytes {
+			return fmt.Errorf("decrypted backup exceeds %d bytes", maxBackupDecryptBytes)
+		}
+		if _, err := w.Write(plaintext); err != nil {
+			return err
+		}
+	}
 }
 
 // IsEncrypted checks if a file appears to be encrypted.

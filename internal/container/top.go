@@ -3,10 +3,24 @@
 package container
 
 import (
+	"bytes"
+	"context"
 	"fmt"
-	"os/exec"
-	"strconv"
 )
+
+const maxTopOutput = 8 << 20
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.max {
+		return 0, fmt.Errorf("top output exceeds %d bytes", b.max)
+	}
+	return b.buf.Write(p)
+}
 
 func (c *Container) Top() error {
 	out, err := c.TopString("aux")
@@ -18,21 +32,16 @@ func (c *Container) Top() error {
 }
 
 func (c *Container) TopString(psArgs string) (string, error) {
-	if err := c.validateNamespaceTarget(); err != nil {
-		return "", err
-	}
-
-	args := []string{
-		"-t", strconv.Itoa(c.PID),
-		"-m", "-p", "-r",
-		"--",
-		"ps", psArgs,
-	}
-
-	cmd := exec.Command("nsenter", args...)
-	out, err := cmd.Output()
+	cmd, cleanup, err := c.newContainerExecCommand(context.Background(), []string{"ps", psArgs})
 	if err != nil {
 		return "", err
 	}
-	return string(out), nil
+	defer cleanup()
+	var out limitedBuffer
+	out.max = maxTopOutput
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	return out.buf.String(), nil
 }

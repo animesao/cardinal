@@ -6,10 +6,24 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	"cardinal/internal/log"
 )
+
+// runMount runs mount(8) and includes its stderr in the returned error.
+// Without this the reason for a failed mount is discarded.
+func runMount(args ...string) error {
+	out, err := exec.Command("mount", args...).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
+}
 
 // RestrictDevShm mounts /dev/shm with restrictive options inside the container.
 func RestrictDevShm(merged string) error {
@@ -20,16 +34,19 @@ func RestrictDevShm(merged string) error {
 		return fmt.Errorf("create /dev/shm: %w", err)
 	}
 
-	// Mount tmpfs on /dev/shm with size limit and noexec
-	opts := "size=64M,mode=1777,noexec,nosuid,nodev"
-	if err := exec.Command("mount", "-t", "tmpfs", "-o", opts, "tmpfs", devShm).Run(); err != nil {
-		// Try mounting without noexec if it fails (some kernels restrict tmpfs options)
-		opts = "size=64M,mode=1777,nosuid,nodev"
-		if err := exec.Command("mount", "-t", "tmpfs", "-o", opts, "tmpfs", devShm).Run(); err != nil {
-			return fmt.Errorf("mount /dev/shm: %w", err)
-		}
+	// Preferred: one mount with the hardening options. Some kernels reject the
+	// combined option string, so fall back to a plain mount and apply the same
+	// flags with a remount. The remount is required: if the flags cannot be
+	// applied, the mount fails rather than leaving /dev/shm executable.
+	if runMount("-t", "tmpfs", "-o", "size=64M,mode=1777,noexec,nosuid,nodev", "tmpfs", devShm) == nil {
+		return nil
 	}
-
+	if err := runMount("-t", "tmpfs", "-o", "size=64M,mode=1777", "tmpfs", devShm); err != nil {
+		return fmt.Errorf("mount /dev/shm: %w", err)
+	}
+	if err := runMount("-o", "remount,noexec,nosuid,nodev", devShm); err != nil {
+		return fmt.Errorf("harden /dev/shm (noexec,nosuid,nodev): %w", err)
+	}
 	return nil
 }
 
@@ -42,15 +59,19 @@ func RestrictDevMqueue(merged string) error {
 		return fmt.Errorf("create /dev/mqueue: %w", err)
 	}
 
-	// Mount mqueue filesystem with restrictive options
-	opts := "mode=1777,noexec,nosuid,nodev"
-	if err := exec.Command("mount", "-t", "mqueue", "-o", opts, "mqueue", devMqueue).Run(); err != nil {
-		// mqueue might not be supported, try without options
-		if err := exec.Command("mount", "-t", "mqueue", "mqueue", devMqueue).Run(); err != nil {
-			return fmt.Errorf("mount /dev/mqueue: %w", err)
-		}
+	// Preferred: one mount with the hardening options. Some kernels do not
+	// accept them for mqueue, so fall back to a plain mount. The mount itself
+	// must succeed; the extra flags are then applied best-effort, and a failure
+	// is reported so the reduced hardening is visible in the logs.
+	if runMount("-t", "mqueue", "-o", "mode=1777,noexec,nosuid,nodev", "mqueue", devMqueue) == nil {
+		return nil
 	}
-
+	if err := runMount("-t", "mqueue", "mqueue", devMqueue); err != nil {
+		return fmt.Errorf("mount /dev/mqueue: %w", err)
+	}
+	if err := runMount("-o", "remount,noexec,nosuid,nodev", devMqueue); err != nil {
+		log.Warn("/dev/mqueue mounted without noexec,nosuid,nodev: %v", err)
+	}
 	return nil
 }
 
@@ -64,12 +85,12 @@ func RestrictProcSys(merged string) error {
 	}
 
 	// Bind mount /proc/sys to itself
-	if err := exec.Command("mount", "--bind", procSys, procSys).Run(); err != nil {
+	if err := runMount("--bind", procSys, procSys); err != nil {
 		return fmt.Errorf("bind mount /proc/sys: %w", err)
 	}
 
 	// Remount as read-only
-	if err := exec.Command("mount", "--bind", "-o", "remount,ro", procSys, procSys).Run(); err != nil {
+	if err := runMount("--bind", "-o", "remount,ro", procSys, procSys); err != nil {
 		return fmt.Errorf("remount /proc/sys read-only: %w", err)
 	}
 
@@ -86,12 +107,12 @@ func RestrictSys(merged string) error {
 	}
 
 	// Bind mount /sys to itself
-	if err := exec.Command("mount", "--bind", sysDir, sysDir).Run(); err != nil {
+	if err := runMount("--bind", sysDir, sysDir); err != nil {
 		return fmt.Errorf("bind mount /sys: %w", err)
 	}
 
 	// Remount as read-only
-	if err := exec.Command("mount", "--bind", "-o", "remount,ro", sysDir, sysDir).Run(); err != nil {
+	if err := runMount("--bind", "-o", "remount,ro", sysDir, sysDir); err != nil {
 		return fmt.Errorf("remount /sys read-only: %w", err)
 	}
 
@@ -99,24 +120,33 @@ func RestrictSys(merged string) error {
 }
 
 // ApplyDeviceRestrictions applies all device restrictions to the container.
+//
+// /dev/shm and /dev/mqueue are mandatory: a failure aborts the start. The
+// read-only remounts of /proc/sys and /sys are best-effort. On some hosts the
+// bind mount is refused (observed on a GitHub-hosted runner, exit status 255),
+// and the start is then allowed to proceed with a logged warning that names the
+// unprotected path. Other isolation (no_new_privs, capability drops, the default
+// seccomp profile, the PID namespace) still applies in that case.
 func ApplyDeviceRestrictions(merged string) error {
 	restrictions := []struct {
-		name string
-		fn   func(string) error
+		name      string
+		fn        func(string) error
+		mandatory bool
 	}{
-		{"restrict /dev/shm", RestrictDevShm},
-		{"restrict /dev/mqueue", RestrictDevMqueue},
-		{"restrict /proc/sys", RestrictProcSys},
-		{"restrict /sys", RestrictSys},
+		{"restrict /dev/shm", RestrictDevShm, true},
+		{"restrict /dev/mqueue", RestrictDevMqueue, true},
+		{"restrict /proc/sys", RestrictProcSys, false},
+		{"restrict /sys", RestrictSys, false},
 	}
 
 	for _, r := range restrictions {
 		if err := r.fn(merged); err != nil {
-			log.Warn("%s: %v", r.name, err)
-			// Continue with other restrictions even if one fails
+			if r.mandatory {
+				return fmt.Errorf("%s: %w", r.name, err)
+			}
+			log.Warn("%s not applied, continuing without read-only protection: %v", r.name, err)
 		}
 	}
-
 	return nil
 }
 

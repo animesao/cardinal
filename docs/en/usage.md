@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.8`
-**Project release:** `v2.4.8`
+**Documentation version:** `2.4.14`
+**Project release:** `v2.4.14`
 <!-- cardinal-version:end -->
 
 # Usage & Commands
@@ -702,12 +702,14 @@ cardinal run -d --sysctl net.ipv4.ip_forward=1 nginx
 
 ### Seccomp Profile
 
-> **Status: planned, not enforced.** A default profile ships in-tree and
-> `--seccomp-profile` is accepted, but the filter is not applied yet (the
-> BPF compiler is unimplemented). Passing `--seccomp-profile` currently
-> fails closed with an explicit error instead of running unconfined.
-> Current syscall confinement is `no_new_privs` (always on) + capability
-> drops + read-only `/proc/sys` and `/sys`.
+> **Status: default profile applied.** Every container gets the built-in
+> seccomp deny-list before `execve`; `CARDINAL_SECCOMP=0` turns it off with a
+> warning. Passing `--seccomp-profile` fails closed with an explicit error
+> because custom profiles are not implemented yet. Syscall confinement is
+> therefore the default seccomp deny-list, `no_new_privs` (always on),
+> capability drops, and a best-effort read-only remount of `/proc/sys` and
+> `/sys`. If the remount is refused by the host, the container still starts
+> and a warning names the path that is not protected.
 
 ### AppArmor Profile
 
@@ -1077,7 +1079,7 @@ Events: `start`, `stop`, `kill`, `oom`, `healthcheck_failed`, etc.
 
 ### `cardinal system prune`
 
-Remove unused containers and images.
+Remove unused containers, images and volumes.
 
 ```bash
 cardinal system prune

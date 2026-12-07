@@ -1,5 +1,5 @@
 // Package client talks to a remote `cardinal serve` HTTP API. It powers the
-// read-only remote mode of the CLI (`cardinal --host URL ps`), so Linux-only
+// remote mode of the CLI (`cardinal --host URL ps`), so Linux-only
 // hosts become manageable from anywhere — including Windows and macOS boxes
 // that cannot run containers themselves.
 package client

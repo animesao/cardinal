@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.8`
-**Project release:** `v2.4.8`
+**Documentation version:** `2.4.14`
+**Project release:** `v2.4.14`
 <!-- cardinal-version:end -->
 
 # Полный справочник CLI cardinal
@@ -499,7 +499,7 @@ cardinal down -a
 
 ### `cardinal serve [-p PORT] [-H HOST] [-d] [--token TOKEN] [--tls-cert FILE --tls-key FILE]`
 
-Запустить REST API. По умолчанию `127.0.0.1:2375`; `CARDINAL_HOST` может переопределить host/port, `CARDINAL_TOKEN` — передать token. Внешний bind требует token. Для HTTPS передайте одновременно сертификат и приватный ключ; Bearer token всё равно обязателен для внешнего bind.
+Запустить REST API. По умолчанию `127.0.0.1:2375`; `CARDINAL_HOST` может переопределить host/port, `CARDINAL_TOKEN` — передать token. Token обязателен на любом bind, включая loopback. Для HTTPS передайте одновременно сертификат и приватный ключ.
 
 ```bash
 cardinal serve
@@ -575,11 +575,11 @@ Defaults `fn deploy`: port `8080`, handler `/handler`, timeout `30` секунд
 
 ### `cardinal system prune`
 
-Удалить неиспользуемые контейнеры и образы по правилам runtime.
+Удалить неиспользуемые контейнеры, образы и тома по правилам runtime. Тома переживают удаление контейнера, поэтому без их чистки нода без контейнеров оставалась с занятым диском.
 
 ### `cardinal system df`
 
-Показать использование диска по Images, Containers, Overlay, Volumes, Logs, Backups и Cache, плюс итог и каталог данных. Тома чистит `cardinal volume prune` — `system prune` их не трогает.
+Показать использование диска по Images, Containers, Overlay, Volumes, Logs, Backups и Cache, плюс итог и каталог данных. `system prune` удаляет только тома, на которые не ссылается ни один контейнер; явная очистка томов — `cardinal volume prune`.
 
 ### `cardinal update [--check]`
 

@@ -51,12 +51,12 @@ jobs:
       DIAG_DIR: /tmp/cardinal-e2e-diag
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: setup-go (1.26.9)
-        uses: actions/setup-go@v5
+      - name: setup-go (1.26.11)
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.26.9"
+          go-version: "1.26.11"
           cache: true
 
       - name: Install runtime helpers
@@ -140,9 +140,20 @@ jobs:
           # state.EnsureDirs() — called from image.Pull and from
           # c.Start() — handles directory creation.
 
-          if ! sudo -E ./cardinal-e2e run --rm --network none alpine:latest \
+          if sudo -E ./cardinal-e2e run --rm --network none alpine:latest \
                 echo CARDINAL_E2E_OK >"$log" 2>&1; then
-            echo "::error::cardinal run --network none failed (see $log)"
+            # Surface start-time warnings (for example a skipped /proc/sys
+            # remount) through the checks API, which is readable without the job log.
+            warn_msg=$(grep -E 'not applied|WARN' "$log" 2>/dev/null | head -3 | tr '\n' ' ' | cut -c1-900 || true)
+            if [ -n "$warn_msg" ]; then
+              echo "::notice::cardinal run warnings: ${warn_msg}"
+            fi
+          else
+            # The annotation carries the tail of the captured output, so the
+            # failure reason is visible through the checks API, not only in
+            # the job log.
+            tail_msg=$(tail -n 5 "$log" 2>/dev/null | tr '\n' ' ' | cut -c1-900)
+            echo "::error::cardinal run --network none failed (see $log): ${tail_msg}"
             echo "----- captured stdout/stderr -----"
             cat "$log"
             echo "----- end capture -----"
@@ -234,17 +245,34 @@ jobs:
       # Full user-facing flow: run -p + curl into the container. Bridge NAT
       # depends on the runner's iptables/namespace stack, which has been
       # fragile before — advisory only, must not block releases.
+      #
+      # nginx:alpine is used instead of alpine's busybox httpd: Alpine ships
+      # httpd in busybox-extras, not in the base image, so `alpine httpd`
+      # exits with ENOENT and never listens. The trailing `nginx -g ...` also
+      # covers the CLI regression where post-image container flags were
+      # re-parsed as cardinal options.
       - name: Smoke 6 — bridge port forward serves traffic (experimental)
         continue-on-error: true
         run: |
           log="$DIAG_DIR/06-bridge-forward.log"
           set -Euo pipefail
-          sudo -E ./cardinal-e2e run -d -n e2e-bridge -p 18083:80 alpine:latest httpd -f -p 80 -h / >"$log" 2>&1
+          sudo -E ./cardinal-e2e run -d -n e2e-bridge -p 18083:80 nginx:alpine nginx -g 'daemon off;' >"$log" 2>&1
           ok=0
           for i in $(seq 1 30); do
             if curl -fsS --max-time 3 http://127.0.0.1:18083/ >>"$log" 2>&1; then ok=1; break; fi
             sleep 1
           done
+          if [ "$ok" != "1" ]; then
+            # Capture the live rules before `rm` tears them down: this is the
+            # difference between "the container never listened" and "the
+            # DNAT/reply path is wrong".
+            sudo -E ./cardinal-e2e ps >>"$log" 2>&1 || true
+            sudo iptables -t nat -S >>"$log" 2>&1 || true
+            sudo iptables -S FORWARD >>"$log" 2>&1 || true
+            sudo iptables -S INPUT >>"$log" 2>&1 || true
+            sudo sysctl net.ipv4.conf.cardinal0.route_localnet >>"$log" 2>&1 || true
+            sudo ip -d link show cardinal0 >>"$log" 2>&1 || true
+          fi
           sudo -E ./cardinal-e2e logs e2e-bridge >>"$log" 2>&1 || true
           sudo -E ./cardinal-e2e rm -f e2e-bridge >>"$log" 2>&1 || true
           if [ "$ok" != "1" ]; then
@@ -260,7 +288,7 @@ jobs:
       # can read the binary's real output without a re-run.
       - name: Upload diagnostic bundle
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cardinal-e2e-diag-${{ github.run_id }}
           path: /tmp/cardinal-e2e-diag

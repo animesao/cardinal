@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.8`
-**Project release:** `v2.4.8`
+**Documentation version:** `2.4.14`
+**Project release:** `v2.4.14`
 <!-- cardinal-version:end -->
 
 # cardinal — Command verification map
@@ -71,7 +71,7 @@ invokes the kernel through `syscall`/`exec` like any container engine.
 | `bootstrap` | systemd-only Linux | `cobra` | Install/uninstall systemd unit. |
 | `doctor` | `/proc` | `cobra`, `e2e-linux` | Read-only host check. |
 | `security` | `/proc` + config | `cobra` | `security check` runs the security-focused subset of doctor. |
-| `system` | state dir | `cobra` | `prune` removes stopped containers/unused images/orphan overlays+logs (never volumes); `df` reports Images/Containers/Overlay/Volumes/Logs/Backups/Cache. |
+| `system` | state dir | `cobra` | `prune` removes stopped containers, unused images, orphan overlays/logs and volumes not referenced by any container (volumes in use are kept); `df` reports Images/Containers/Overlay/Volumes/Logs/Backups/Cache. |
 | `update` | network + GitHub Releases | `cobra`, `unit-test` (cosign verification path) | SHA256 mandatory; cosign opt-in via `CARDINAL_REQUIRE_SIGNATURE=1`. |
 | `init` (alias `init-container`) | namespaces | `cobra` | Internal helper used by `run`. (`helper-mount` is hidden entirely.) |
 | `registry` | state dir | `cobra`, `unit-test` (allowlist default/perm/strict/insecure) | Allowlist + credential management. |

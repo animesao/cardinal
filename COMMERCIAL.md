@@ -1,8 +1,8 @@
 # Cardinal — Commercial Model
 
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.8`
-**Project release:** `v2.4.8`
+**Documentation version:** `2.4.14`
+**Project release:** `v2.4.14`
 <!-- cardinal-version:end -->
 
 ## Cardinal Community

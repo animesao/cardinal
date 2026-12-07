@@ -24,15 +24,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          # 1.26.9 is the first release with the net/http, net/textproto and
-          # crypto/tls fixes for GO-2026-6603/6605/6607/6608/6610/6611/6612/
-          # 6613/6617. Scanning with an older toolchain flags the stdlib the
-          # scan itself runs on, so keep this pinned to the same version as
-          # build.yml.
-          go-version: "1.26.9"
+          # 1.26.11 is the first release with the net/http and go command
+          # security fixes that govulncheck reports for 1.26.10 (Go release
+          # notes, 2026-11-10). Earlier releases carried the crypto/x509 and
+          # net/http fixes listed there. Scanning with an older toolchain
+          # flags the stdlib the scan itself runs on, so keep this pinned to
+          # the same version as build.yml.
+          go-version: "1.26.11"
           cache: true
       - name: govulncheck
         run: |
@@ -44,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
@@ -57,6 +58,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: scripts/audit.sh
         run: bash scripts/audit.sh

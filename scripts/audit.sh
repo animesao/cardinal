@@ -61,7 +61,7 @@ section "2. Supply chain & build"
 # SHA256 verification in installers (errexit checked separately in §6).
 for f in install.sh install.ps1 install-appimage.sh scripts/install-apt.sh; do
 	[[ -f "$f" ]] || continue
-	if grep -qE 'sha256sum|--check|CHECKSUM|Get-FileHash' "$f"; then
+	if grep -qE 'sha256sum|--check|CHECKSUM|Get-FileHash|verify-release\.sh' "$f"; then
 		pass "$f verifies SHA256"
 	else
 		case "$f" in

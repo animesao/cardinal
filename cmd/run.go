@@ -3,6 +3,8 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -15,7 +17,31 @@ import (
 	"cardinal/internal/builder"
 	"cardinal/internal/container"
 	"cardinal/internal/image"
+	"cardinal/internal/network"
 )
+
+// loadNetworkPolicyFile reads a per-container firewall policy. An empty path
+// means no policy. Unknown JSON fields are rejected so a misspelled rule key
+// cannot silently produce a more permissive policy.
+func loadNetworkPolicyFile(path string) (*network.NetworkPolicy, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read network policy: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var policy network.NetworkPolicy
+	if err := dec.Decode(&policy); err != nil {
+		return nil, fmt.Errorf("parse network policy: %w", err)
+	}
+	if err := network.ValidateContainerPolicy(&policy); err != nil {
+		return nil, fmt.Errorf("invalid network policy: %w", err)
+	}
+	return &policy, nil
+}
 
 type stringSlice []string
 
@@ -30,6 +56,14 @@ func (s *stringSlice) Set(v string) error {
 
 func reorderRunFlags(args []string, fs *flag.FlagSet) []string {
 	var flags, positional []string
+	imageFlagSet := false
+	for _, arg := range args {
+		if arg == "--image" || strings.HasPrefix(arg, "--image=") {
+			imageFlagSet = true
+			break
+		}
+	}
+	seenImage := imageFlagSet
 	i := 0
 	for i < len(args) {
 		if args[i] == "--" {
@@ -38,6 +72,13 @@ func reorderRunFlags(args []string, fs *flag.FlagSet) []string {
 		}
 		if !strings.HasPrefix(args[i], "-") {
 			positional = append(positional, args[i])
+			if seenImage {
+				// The container command has started; everything after it,
+				// including flags such as -p or -h, belongs to the container.
+				positional = append(positional, args[i+1:]...)
+				break
+			}
+			seenImage = true
 			i++
 			continue
 		}
@@ -152,6 +193,7 @@ func Run(args []string) {
 	seccompProfile := fs.String("seccomp-profile", "", "Path to seccomp profile JSON (default: built-in profile)")
 	apparmorProfile := fs.String("apparmor-profile", "", "AppArmor profile name")
 	isolated := fs.Bool("isolated", false, "Isolate container from other containers (network segmentation)")
+	networkPolicyFile := fs.String("network-policy", "", "JSON file with a per-container network firewall policy (ingress/egress rules, default deny)")
 	encryptedBackup := fs.Bool("encrypted-backup", false, "Encrypt backup archives with AES-256-GCM")
 	auditLog := fs.Bool("audit-log", false, "Enable audit logging for container events")
 	allowDangerousCaps := fs.Bool("allow-dangerous-caps", false, "Acknowledge unsafe capabilities (SYS_ADMIN, SYS_MODULE, SYS_RAWIO, SYS_PTRACE)")
@@ -162,6 +204,11 @@ func Run(args []string) {
 	// recognized as runtime options instead of being passed to the image CMD.
 	args = reorderRunFlags(args, fs)
 	mustParse(fs, args, "run")
+	networkPolicy, err := loadNetworkPolicyFile(*networkPolicyFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitFunc(1)
+	}
 
 	freeArgs := fs.Args()
 
@@ -171,6 +218,12 @@ func Run(args []string) {
 	// sandbox (e.g. by mounting cgroups, loading kernel modules, reading
 	// physical memory). See SECURITY.md "Container runtime hardening".
 	if len(capAdd) > 0 || *user != "" {
+		if (*allowDangerousCaps && len(capAdd) > 0) || (*allowRoot && *user != "") {
+			if err := container.InitAuditLogger(); err != nil {
+				fmt.Fprintf(os.Stderr, "Error initializing audit logging: %v\n", err)
+				exitFunc(1)
+			}
+		}
 		if !validateDangerousRuntimeOptions(capAdd, *user, *allowDangerousCaps, *allowRoot) {
 			exitFunc(ExitCodeUserError)
 		}
@@ -416,6 +469,8 @@ func Run(args []string) {
 		Labels:             labelMap,
 		CapAdd:             capAdd,
 		CapDrop:            capDrop,
+		AllowDangerousCaps: *allowDangerousCaps,
+		AllowRoot:          *allowRoot,
 		User:               *user,
 		ReadonlyRootfs:     *readonly,
 		NoNewPrivileges:    *noNewPrivs,
@@ -427,6 +482,7 @@ func Run(args []string) {
 		SeccompProfile:     *seccompProfile,
 		AppArmorProfile:    *apparmorProfile,
 		Isolated:           *isolated,
+		NetworkPolicy:      networkPolicy,
 		EncryptedBackup:    *encryptedBackup,
 		AuditLogging:       *auditLog,
 	}

@@ -5,7 +5,6 @@ package container
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cardinal/internal/image"
@@ -21,6 +21,10 @@ import (
 	"cardinal/internal/network"
 	"cardinal/internal/state"
 )
+
+// systemMutationMu serializes starts with destructive system prune. It is
+// released before foreground commands block so unrelated starts can proceed.
+var systemMutationMu sync.Mutex
 
 func commandContext30(name string, arg ...string) *exec.Cmd {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -35,10 +39,23 @@ func commandContext30(name string, arg ...string) *exec.Cmd {
 func (c *Container) Start() error {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
-	return c.startInternal()
+	err := c.startInternal()
+	if err != nil {
+		// Success is recorded inside startInternal once the process is running.
+		LogContainerEvent(AuditEventStart, c, false, err)
+	}
+	return err
 }
 
 func (c *Container) startInternal() error {
+	systemMutationMu.Lock()
+	mutationLocked := true
+	defer func() {
+		if mutationLocked {
+			systemMutationMu.Unlock()
+		}
+	}()
+
 	c.mu.Lock()
 	c.cleanupStarted = false
 	c.mu.Unlock()
@@ -48,6 +65,32 @@ func (c *Container) startInternal() error {
 	if c.Status == Running {
 		c.dataMu.Unlock()
 		return fmt.Errorf("container %s is already running", c.ID)
+	}
+	// Revalidate at the final execution boundary so Compose, blueprints,
+	// schedulers, and future callers cannot bypass CLI/API policy checks.
+	if err := ValidateRuntimePolicy(c.CapAdd, c.User, c.AllowDangerousCaps, c.AllowRoot); err != nil {
+		c.dataMu.Unlock()
+		return err
+	}
+	if c.AuditLogging && !AuditEnabled() {
+		if err := InitAuditLogger(); err != nil {
+			c.dataMu.Unlock()
+			return fmt.Errorf("init audit logger: %w", err)
+		}
+	}
+	if c.Isolated && c.NetworkMode == "host" {
+		c.dataMu.Unlock()
+		return fmt.Errorf("--isolated cannot be enforced with host networking")
+	}
+	if c.NetworkPolicy != nil {
+		if err := network.ValidateContainerPolicy(c.NetworkPolicy); err != nil {
+			c.dataMu.Unlock()
+			return fmt.Errorf("invalid network policy: %w", err)
+		}
+		if !c.NeedsNetwork() {
+			c.dataMu.Unlock()
+			return fmt.Errorf("a network policy cannot be enforced without a container network namespace")
+		}
 	}
 	staleIP := c.IP
 	c.Status = Created
@@ -166,6 +209,31 @@ func (c *Container) startInternal() error {
 		c.abortStart(cmd)
 		return fmt.Errorf("configure container resources: %w", err)
 	}
+	// Install isolation before releasing the init process. A requested
+	// isolation guarantee must never degrade to a warning after startup.
+	if c.Isolated && c.NeedsNetwork() {
+		bridge := network.BridgeName
+		if c.NetworkMode != "" && c.NetworkMode != "bridge" {
+			n, err := network.LoadNetwork(c.NetworkMode)
+			if err != nil {
+				c.abortStart(cmd)
+				return fmt.Errorf("load isolation network: %w", err)
+			}
+			bridge = n.Bridge
+		}
+		if err := network.IsolateContainerOnBridge(c.ID, bridge); err != nil {
+			c.abortStart(cmd)
+			return fmt.Errorf("apply network isolation: %w", err)
+		}
+	}
+	// A per-container policy is installed before the init process is released,
+	// so the container never runs unfiltered when a policy was requested.
+	if c.NetworkPolicy != nil && c.NeedsNetwork() {
+		if err := network.ApplyContainerPolicy(c.ID, c.NetworkPolicy); err != nil {
+			c.abortStart(cmd)
+			return fmt.Errorf("apply network policy: %w", err)
+		}
+	}
 	if networkHandshake {
 		if err := releaseInitNetwork(networkGoW, true); err != nil {
 			c.abortStart(cmd)
@@ -213,32 +281,17 @@ func (c *Container) startInternal() error {
 	}
 	EmitEvent(EventStart, c)
 
-	// --isolated: контейнер не видит остальные контейнеры ноды.
-	//
-	// Раньше флаг принимался, сохранялся в состоянии и НИГДЕ не
-	// применялся: network.IsolateContainer не имела ни одного вызова.
-	// Оператор получал ложное обещание изоляции тенантов.
-	if c.Isolated && c.NetworkMode != "host" {
-		if err := network.IsolateContainer(c.ID); err != nil {
-			log.Warn("apply network isolation for %s: %v", c.ID, err)
-		} else {
-			log.Info("network isolation applied for %s", c.ID)
-		}
-	}
-
 	// --audit-log: пишем события жизненного цикла в журнал аудита.
 	//
 	// Раньше флаг сохранялся, но InitAuditLogger/LogContainerEvent не
 	// вызывались нигде: журнал аудита НЕ ВЕЛСЯ вообще.
-	if c.AuditLogging {
-		if err := InitAuditLogger(); err != nil {
-			log.Warn("init audit logger: %v", err)
-		} else {
-			LogContainerEvent(AuditEventStart, c, true, nil)
-		}
+	if AuditEnabled() {
+		LogContainerEvent(AuditEventStart, c, true, nil)
 	}
 
 	if c.Detach {
+		systemMutationMu.Unlock()
+		mutationLocked = false
 		ctx, cancel := context.WithCancel(context.Background())
 		c.cancelHealth = cancel
 		monitorContainer(c, cmd, ctx)
@@ -246,6 +299,8 @@ func (c *Container) startInternal() error {
 		return nil
 	}
 
+	systemMutationMu.Unlock()
+	mutationLocked = false
 	return c.runForeground(cmd)
 }
 
@@ -361,31 +416,17 @@ func (c *Container) setupFilesystem() (merged string, err error) {
 	return mergedDir, nil
 }
 
-// setupDiskLimit enforces the requested quota. On hosts without loop devices
-// (container-type VDS) a hard failure would make every container unstartable,
-// so the quota is skipped with a warning instead; CARDINAL_STRICT_DISK_LIMIT=1
-// restores fail-closed behaviour.
+// setupDiskLimit enforces the requested quota. A requested control that
+// cannot be installed is a start error; silently running without it would
+// give operators a false resource-isolation guarantee.
 func (c *Container) setupDiskLimit() error {
 	if c.DiskLimit <= 0 {
 		return nil
 	}
-	err := SetupDiskLimit(state.OverlayDir(), c.ID, c.DiskLimit)
-	if err == nil {
-		return nil
+	if err := SetupDiskLimit(state.OverlayDir(), c.ID, c.DiskLimit); err != nil {
+		return fmt.Errorf("disk limit: %w", err)
 	}
-	if diskLimitDegradable(err) {
-		log.Warn("container %s: disk limit of %d bytes requested, but this host has no loop devices; starting without a disk quota (set CARDINAL_STRICT_DISK_LIMIT=1 to fail instead)", c.ID, c.DiskLimit)
-		return nil
-	}
-	return fmt.Errorf("disk limit: %w", err)
-}
-
-func diskLimitDegradable(err error) bool {
-	if !errors.Is(err, ErrLoopUnavailable) {
-		return false
-	}
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("CARDINAL_STRICT_DISK_LIMIT")))
-	return v != "1" && v != "true" && v != "yes"
+	return nil
 }
 
 func (c *Container) buildUnshareCmd(merged string) (*exec.Cmd, error) {
@@ -567,10 +608,9 @@ func isContainerInitCommandline(cmdline []byte, containerID string) bool {
 func (c *Container) setupContainerResources(childPID int) error {
 	cpath, err := setupContainerCgroup(c.ID, childPID, c.MemoryLimit, c.CPUCount)
 	if err != nil {
-		log.Warn("Cgroup setup: %v (container will run without resource limits)", err)
-	} else {
-		c.CgroupPath = cpath
+		return fmt.Errorf("cgroup setup: %w", err)
 	}
+	c.CgroupPath = cpath
 
 	if c.NeedsNetwork() && runtime.GOOS == "linux" {
 		if IsRootless() {
@@ -944,20 +984,21 @@ func (c *Container) runHealthcheck(ctx context.Context) {
 }
 
 func (c *Container) execHealthcheck(cmd string, timeout time.Duration) error {
-	if err := c.validateNamespaceTarget(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	ecmd, cleanup, err := c.newContainerExecCommand(ctx, []string{"sh", "-c", cmd})
+	if err != nil {
 		return err
 	}
-	args := []string{"-t", strconv.Itoa(c.PID), "-m", "-p", "-i", "-n", "-r", "--", "sh", "-c", cmd}
-	ecmd := exec.Command("nsenter", args...)
-	done := make(chan error, 1)
-	go func() { done <- ecmd.Run() }()
-	select {
-	case err := <-done:
+	defer cleanup()
+	if err := ecmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("healthcheck timed out after %v", timeout)
+		}
 		return err
-	case <-time.After(timeout):
-		_ = ecmd.Process.Kill()
-		return fmt.Errorf("healthcheck timed out after %v", timeout)
 	}
+	return nil
 }
 
 func (c *Container) cleanupNetwork() {

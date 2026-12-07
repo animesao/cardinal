@@ -40,7 +40,16 @@ func findUnsharePID(childPID int) int {
 // as Minecraft/Paper to flush worlds and databases.
 const stopGracePeriod = 10 * time.Second
 
-func (c *Container) Stop() error {
+func (c *Container) Stop() (err error) {
+	defer func() {
+		if err != nil {
+			LogContainerEvent(AuditEventStop, c, false, err)
+		}
+	}()
+	return c.stop()
+}
+
+func (c *Container) stop() error {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 
@@ -189,9 +198,12 @@ func (c *Container) finalizeStopState() {
 			log.Warn("remove network isolation for %s: %v", c.ID, err)
 		}
 	}
-	if c.AuditLogging {
-		LogContainerEvent(AuditEventStop, c, true, nil)
+	if c.NetworkPolicy != nil {
+		if err := network.DetachContainerPolicy(c.ID); err != nil {
+			log.Warn("remove network policy for %s: %v", c.ID, err)
+		}
 	}
+	LogContainerEvent(AuditEventStop, c, true, nil)
 	EmitEvent(EventStop, c)
 }
 

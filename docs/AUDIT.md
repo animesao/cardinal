@@ -1,6 +1,11 @@
+> **Historical snapshot.** This file records an earlier audit run and is
+> superseded by `docs/status/security-audit-2.4.14.md`. Statements about
+> seccomp ("fails closed until the BPF compiler lands") are no longer true:
+> the default profile is applied and only custom profiles are refused.
+
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.8`
-**Project release:** `v2.4.8`
+**Documentation version:** `2.4.14`
+**Project release:** `v2.4.14`
 <!-- cardinal-version:end -->
 
 # cardinal — Continuous audit

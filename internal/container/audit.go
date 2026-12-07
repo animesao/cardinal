@@ -13,15 +13,22 @@ import (
 	"cardinal/internal/state"
 )
 
+// AuditLogRetention is the local audit-file retention period. Ship logs to a
+// remote append-only collector for tamper resistance against host root.
+const AuditLogRetention = 30 * 24 * time.Hour
+
 // AuditEventType represents the type of audit event.
 type AuditEventType string
 
 const (
-	AuditEventStart       AuditEventType = "start"
-	AuditEventStop        AuditEventType = "stop"
-	AuditEventRemove      AuditEventType = "remove"
-	AuditEventExec        AuditEventType = "exec"
-	AuditEventRestart     AuditEventType = "restart"
+	AuditEventStart   AuditEventType = "start"
+	AuditEventStop    AuditEventType = "stop"
+	AuditEventRemove  AuditEventType = "remove"
+	AuditEventExec    AuditEventType = "exec"
+	AuditEventRestart AuditEventType = "restart"
+	// Reserved: pause and unpause are not implemented in this release, so no
+	// call site emits these types. Remove them together with any future
+	// operation that would need them.
 	AuditEventPause       AuditEventType = "pause"
 	AuditEventUnpause     AuditEventType = "unpause"
 	AuditEventBackup      AuditEventType = "backup"
@@ -32,6 +39,7 @@ const (
 	AuditEventNetwork     AuditEventType = "network"
 	AuditEventVolume      AuditEventType = "volume"
 	AuditEventAuth        AuditEventType = "auth"
+	AuditEventPrune       AuditEventType = "prune"
 	AuditEventAPIRequest  AuditEventType = "api_request"
 )
 
@@ -69,6 +77,7 @@ type AuditLogger struct {
 }
 
 var (
+	auditLoggerMu     sync.RWMutex
 	globalAuditLogger *AuditLogger
 	auditOnce         sync.Once
 )
@@ -91,10 +100,10 @@ func InitAuditLogger() error {
 			return
 		}
 
-		globalAuditLogger = &AuditLogger{
-			file:    f,
-			encoder: json.NewEncoder(f),
-		}
+		_ = CleanupOldAuditLogs(AuditLogRetention)
+		auditLoggerMu.Lock()
+		globalAuditLogger = &AuditLogger{file: f, encoder: json.NewEncoder(f)}
+		auditLoggerMu.Unlock()
 	})
 
 	return initErr
@@ -102,19 +111,35 @@ func InitAuditLogger() error {
 
 // CloseAuditLogger closes the global audit logger.
 func CloseAuditLogger() {
-	if globalAuditLogger != nil {
-		globalAuditLogger.mu.Lock()
-		defer globalAuditLogger.mu.Unlock()
-		if globalAuditLogger.file != nil {
-			_ = globalAuditLogger.file.Close()
-			globalAuditLogger.file = nil
+	auditLoggerMu.Lock()
+	logger := globalAuditLogger
+	globalAuditLogger = nil
+	auditLoggerMu.Unlock()
+	if logger != nil {
+		logger.mu.Lock()
+		defer logger.mu.Unlock()
+		if logger.file != nil {
+			_ = logger.file.Close()
+			logger.file = nil
 		}
 	}
 }
 
+func currentAuditLogger() *AuditLogger {
+	auditLoggerMu.RLock()
+	defer auditLoggerMu.RUnlock()
+	return globalAuditLogger
+}
+
+// AuditEnabled reports whether the global audit logger has been initialized.
+func AuditEnabled() bool {
+	return currentAuditLogger() != nil
+}
+
 // LogAuditEvent logs an audit event.
 func LogAuditEvent(eventType AuditEventType, containerID, containerName string, success bool, details *AuditDetails, err error) {
-	if globalAuditLogger == nil {
+	logger := currentAuditLogger()
+	if logger == nil {
 		return
 	}
 
@@ -138,17 +163,18 @@ func LogAuditEvent(eventType AuditEventType, containerID, containerName string, 
 		event.Error = err.Error()
 	}
 
-	globalAuditLogger.mu.Lock()
+	logger.mu.Lock()
 	defer globalAuditLogger.mu.Unlock()
 
-	if globalAuditLogger.encoder != nil {
-		_ = globalAuditLogger.encoder.Encode(event)
+	if logger.encoder != nil {
+		_ = logger.encoder.Encode(event)
 	}
 }
 
 // LogAPIRequest logs an API request event.
 func LogAPIRequest(method, path, remoteAddr string, success bool, err error) {
-	if globalAuditLogger == nil {
+	logger := currentAuditLogger()
+	if logger == nil {
 		return
 	}
 
@@ -168,11 +194,11 @@ func LogAPIRequest(method, path, remoteAddr string, success bool, err error) {
 		event.Error = err.Error()
 	}
 
-	globalAuditLogger.mu.Lock()
+	logger.mu.Lock()
 	defer globalAuditLogger.mu.Unlock()
 
-	if globalAuditLogger.encoder != nil {
-		_ = globalAuditLogger.encoder.Encode(event)
+	if logger.encoder != nil {
+		_ = logger.encoder.Encode(event)
 	}
 }
 
@@ -275,4 +301,12 @@ func LogContainerEvent(eventType AuditEventType, c *Container, success bool, err
 	}
 
 	LogAuditEvent(eventType, c.ID, c.Name, success, nil, err)
+}
+
+// logVolumeEvent records a volume create/remove outcome.
+func logVolumeEvent(operation, name string, err error) {
+	LogAuditEvent(AuditEventVolume, "", "", err == nil, &AuditDetails{Labels: map[string]string{
+		"operation": operation,
+		"volume":    name,
+	}}, err)
 }

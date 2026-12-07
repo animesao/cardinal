@@ -92,7 +92,7 @@ type ContainerConfig struct {
 	Entrypoint    []string            `json:"Entrypoint,omitempty"`
 	Labels        map[string]string   `json:"Labels,omitempty"`
 	StopSignal    string              `json:"StopSignal,omitempty"`
-	Healthcheck   interface{}         `json:"Healthcheck,omitempty"`
+	Healthcheck   *DockerHealthcheck  `json:"Healthcheck,omitempty"`
 	StartupScript string              `json:"StartupScript,omitempty"`
 }
 
@@ -226,8 +226,15 @@ type CreateContainerRequest struct {
 	Entrypoint    []string            `json:"Entrypoint,omitempty"`
 	Labels        map[string]string   `json:"Labels,omitempty"`
 	HostConfig    *CreateHostConfig   `json:"HostConfig,omitempty"`
-	Healthcheck   interface{}         `json:"Healthcheck,omitempty"`
+	Healthcheck   *DockerHealthcheck  `json:"Healthcheck,omitempty"`
 	StartupScript string              `json:"StartupScript,omitempty"`
+}
+
+type DockerHealthcheck struct {
+	Test     []string `json:"Test,omitempty"`
+	Interval int      `json:"Interval,omitempty"`
+	Timeout  int      `json:"Timeout,omitempty"`
+	Retries  int      `json:"Retries,omitempty"`
 }
 
 type CreateHostConfig struct {

@@ -18,9 +18,10 @@ func EnsureSysctl() {
 	if err := exec.Command("sysctl", "-w", "net.ipv4.ip_forward=1").Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: sysctl ip_forward: %v\n", err)
 	}
-	// route_localnet lets forwarded packets target 127/8 — i.e. containers
-	// could reach host-loopback services (including a tokenless API).
-	// Off by default; opt in only with CARDINAL_ROUTE_LOCALNET=1.
+	// route_localnet on the bridge is scoped by ensureLocalhostRouting and
+	// guarded in INPUT; it is what makes 127.0.0.1 published ports work.
+	// This global opt-in is broader (every interface) and is only needed for
+	// unusual routing that sends 127/8 outside a cardinal bridge.
 	routeLocalnet := os.Getenv("CARDINAL_ROUTE_LOCALNET") == "1"
 	if routeLocalnet {
 		if err := exec.Command("sysctl", "-w", "net.ipv4.conf.all.route_localnet=1").Run(); err != nil {
@@ -69,21 +70,11 @@ func EnsureSysctl() {
 	}
 }
 
-func EnsureUFW() {
-	if _, err := exec.Command("ufw", "status").Output(); err != nil {
-		return
-	}
-	if err := exec.Command("ufw", "route", "allow", "in", "on", BridgeName).Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: ufw allow in: %v\n", err)
-	}
-	if err := exec.Command("ufw", "route", "allow", "out", "on", BridgeName).Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: ufw allow out: %v\n", err)
-	}
-}
-
+// EnsureNetBase configures the kernel and bridge firewall rules directly.
+// It never changes the administrator's UFW policy: UFW is a host security
+// boundary and must not be relaxed merely to make Cardinal networking work.
 func EnsureNetBase() {
 	EnsureSysctl()
-	EnsureUFW()
 	_ = EnsureBridge()
 }
 
@@ -221,6 +212,15 @@ func EnsureBridge() error {
 		}
 	}
 
+	// Published ports reached through 127.0.0.1 need two things: the
+	// container must see a non-loopback source, otherwise it routes the reply
+	// to its own loopback, and the host must accept the de-NATed reply whose
+	// destination is 127.0.0.1. Source-NAT the loopback flow to the gateway
+	// and enable route_localnet on the bridge only, with INPUT guards that
+	// keep containers from using the same relaxation to reach host loopback.
+	ensureLocalhostMasquerade(BridgeCIDR)
+	ensureLocalhostRouting(BridgeName)
+
 	if err := exec.Command("iptables", "-C", "FORWARD", "-i", BridgeName, "-j", "ACCEPT").Run(); err != nil {
 		if err := exec.Command("iptables", "-A", "FORWARD", "-i", BridgeName, "-j", "ACCEPT").Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: iptables FORWARD -i: %v\n", err)
@@ -232,10 +232,11 @@ func EnsureBridge() error {
 		}
 	}
 
-	// Egress guard: containers must not reach host-loopback services or
-	// cloud metadata endpoints through the gateway. Dropped before the
-	// blanket ACCEPTs above (insert at head, idempotent via -C check).
-	// The bridge subnet itself (gateway/DNS) stays reachable.
+	// Egress guard: containers must not reach cloud metadata endpoints or
+	// loopback services through the gateway. With route_localnet on the
+	// bridge, 127/8 traffic is delivered locally and stopped by the INPUT
+	// guard in ensureLocalhostRouting; the FORWARD rules stay as defense in
+	// depth and cover 169.254.0.0/16.
 	for _, dst := range []string{"127.0.0.0/8", "169.254.0.0/16"} {
 		if err := exec.Command("iptables", "-C", "FORWARD",
 			"-i", BridgeName, "-d", dst, "-j", "DROP").Run(); err != nil {
@@ -248,11 +249,88 @@ func EnsureBridge() error {
 	return nil
 }
 
+// localhostMasqueradeRule is the POSTROUTING rule that source-NATs a
+// host-loopback connection to a bridge subnet. The container then replies to
+// the gateway instead of 127.0.0.1 (which would stay inside the container).
+// Only packets already bearing a loopback source and a bridge destination
+// match, so this does not open a path to the host.
+func localhostMasqueradeRule(subnet string) []string {
+	return []string{"-s", "127.0.0.0/8", "-d", subnet, "-j", "MASQUERADE"}
+}
+
+func ensureLocalhostMasquerade(subnet string) {
+	rule := localhostMasqueradeRule(subnet)
+	if err := exec.Command("iptables", append([]string{"-t", "nat", "-C", "POSTROUTING"}, rule...)...).Run(); err == nil {
+		return
+	}
+	if err := exec.Command("iptables", append([]string{"-t", "nat", "-A", "POSTROUTING"}, rule...)...).Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: iptables localhost MASQUERADE %s: %v\n", subnet, err)
+	}
+}
+
+func removeLocalhostMasquerade(subnet string) {
+	rule := localhostMasqueradeRule(subnet)
+	_ = exec.Command("iptables", append([]string{"-t", "nat", "-D", "POSTROUTING"}, rule...)...).Run()
+}
+
+// localhostInputGuards returns the INPUT rules that keep route_localnet safe:
+// one rejects spoofed loopback sources, the other drops bridge traffic to
+// 127/8 unless conntrack sees an established or related flow. Both guards
+// exempt tracked flows: reverse NAT restores the published-port reply to
+// `127.0.0.1 -> 127.0.0.1`, so a state-less guard would drop it too. A
+// container opening a new connection to a host-loopback service is NEW and
+// therefore still dropped.
+func localhostInputGuards(bridge string) [][]string {
+	return [][]string{
+		{"-i", bridge, "-s", "127.0.0.0/8",
+			"-m", "conntrack", "!", "--ctstate", "ESTABLISHED,RELATED",
+			"-j", "DROP"},
+		{"-i", bridge, "-d", "127.0.0.0/8",
+			"-m", "conntrack", "!", "--ctstate", "ESTABLISHED,RELATED",
+			"-j", "DROP"},
+	}
+}
+
+func ensureLocalhostRouting(bridge string) {
+	if err := ensureLocalhostRoutingChecked(bridge); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v (route_localnet stays off)\n", err)
+	}
+}
+
+func ensureLocalhostRoutingChecked(bridge string) error {
+	for _, rule := range localhostInputGuards(bridge) {
+		if err := exec.Command("iptables", append([]string{"-C", "INPUT"}, rule...)...).Run(); err == nil {
+			continue
+		}
+		if err := exec.Command("iptables", append([]string{"-I", "INPUT", "1"}, rule...)...).Run(); err != nil {
+			// Never enable route_localnet without the guards: that would
+			// expose host-loopback services to containers.
+			return fmt.Errorf("iptables loopback input guard %s: %w", bridge, err)
+		}
+	}
+	if err := exec.Command("sysctl", "-w", "net.ipv4.conf."+bridge+".route_localnet=1").Run(); err != nil {
+		return fmt.Errorf("sysctl route_localnet %s: %w", bridge, err)
+	}
+	return nil
+}
+
+func removeLocalhostRouting(bridge string) {
+	_ = exec.Command("sysctl", "-w", "net.ipv4.conf."+bridge+".route_localnet=0").Run()
+	for _, rule := range localhostInputGuards(bridge) {
+		_ = exec.Command("iptables", append([]string{"-D", "INPUT"}, rule...)...).Run()
+	}
+}
+
+// networkShortID is the single source of veth interface names. Both the
+// network setup path and the segmentation/isolation rules use it, so an
+// interface created here is always the one the rules reference. Twelve hex
+// characters keep "ve"/"vc" + id within the 15-byte IFNAMSIZ limit.
 func networkShortID(id string) string {
-	if len(id) <= 8 {
+	id = strings.ToLower(id)
+	if len(id) <= 12 {
 		return id
 	}
-	return id[:8]
+	return id[:12]
 }
 
 func SetupVeth(containerID string, pid int, containerIP string) error {

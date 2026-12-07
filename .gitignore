@@ -15,6 +15,7 @@ cardinal-linux-*
 coverage.out
 dist/
 artifacts/
+.cache/
 
 # IDE / editor noise
 .vscode/

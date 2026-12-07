@@ -24,6 +24,7 @@ var DangerousCaps = map[string]struct{}{
 	"BPF":        {}, // extended BPF program loading
 	"PERFMON":    {}, // perf_event_open GPU/CPU side channels
 	"WAKE_ALARM": {}, // configure RTC wake alarms (DoS)
+	"MKNOD":      {}, // create host device nodes; no device cgroup is applied
 }
 
 // DangerousCapsRequested returns the subset of caps that is blocklisted.
@@ -70,11 +71,21 @@ func IsRootUser(u string) bool {
 //     namespace); the gate only catches explicit requests, so automation
 //     does not escalate silently.
 func ValidateRuntimePolicy(capAdd []string, user string, allowDangerousCaps, allowRoot bool) error {
-	if dangerous := DangerousCapsRequested(capAdd); len(dangerous) > 0 && !allowDangerousCaps {
+	dangerous := DangerousCapsRequested(capAdd)
+	if len(dangerous) > 0 && !allowDangerousCaps {
 		return fmt.Errorf("refusing dangerous capabilities without explicit acknowledgement: %s", strings.Join(dangerous, ", "))
 	}
 	if IsRootUser(user) && !allowRoot {
 		return fmt.Errorf("refusing --user %q without explicit acknowledgement", user)
+	}
+	if AuditEnabled() && (len(dangerous) > 0 || IsRootUser(user)) {
+		LogAuditEvent(AuditEventAuth, "", "", true, &AuditDetails{
+			Labels: map[string]string{
+				"policy":                 "runtime-security-acknowledgement",
+				"dangerous_capabilities": strings.Join(dangerous, ","),
+				"user":                   user,
+			},
+		}, nil)
 	}
 	return nil
 }

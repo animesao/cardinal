@@ -37,49 +37,77 @@ func registryHostAndRepo(name string) (string, string) {
 	return dockerHubHost, name
 }
 
+func isDockerHubHost(host string) bool {
+	switch strings.ToLower(normalizeRegistryHostname(host)) {
+	case "docker.io", "registry.docker.io", "registry-1.docker.io", "auth.docker.io":
+		return true
+	default:
+		return false
+	}
+}
+
 // registryChallengeToken obtains a pull token from a foreign registry by
 // following its WWW-Authenticate challenge (Docker token auth, as used by
 // ghcr.io, quay.io, gcr.io and self-hosted registries). Credentials from
 // GetCredentials (auth.json or DOCKER_USERNAME/DOCKER_PASSWORD) are attached
 // when present; anonymous pulls work for public images.
 func registryChallengeToken(ctx context.Context, host, repo string) (string, error) {
+	return registryChallengeTokenScope(ctx, host, repo, "repository:"+repo+":pull")
+}
+
+func registryChallengeTokenScope(ctx context.Context, host, repo, scope string) (string, error) {
+	return registryChallengeTokenCredentials(ctx, host, repo, scope, "", "")
+}
+
+func registryChallengeTokenCredentials(ctx context.Context, host, repo, scope, username, password string) (string, error) {
+	if username == "" || password == "" {
+		storedUser, storedPassword := GetCredentials(host)
+		if username == "" {
+			username = storedUser
+		}
+		if password == "" {
+			password = storedPassword
+		}
+	}
 	probeURL := "https://" + host + "/v2/"
 	req, err := http.NewRequestWithContext(ctx, "GET", probeURL, nil)
 	if err != nil {
 		return "", err
 	}
-	if u, p := GetCredentials(host); u != "" || p != "" {
-		req.SetBasicAuth(u, p)
+	if username != "" || password != "" {
+		req.SetBasicAuth(username, password)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", err
 	}
 	challenge := resp.Header.Get("WWW-Authenticate")
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
-	realm, service, scope := parseBearerChallenge(challenge)
+	realm, service, challengeScope := parseBearerChallenge(challenge)
 	if realm == "" {
 		return "", fmt.Errorf("registry %s did not return a WWW-Authenticate challenge", host)
 	}
-	// Pin the token realm: a malicious registry (or MITM) must not redirect
-	// our stored credentials to an attacker host via realm=. The realm host
-	// must be the registry itself, except for registries that legitimately
-	// split auth onto a dedicated host (Docker Hub: auth.docker.io).
-	realmURL, err := url.Parse(realm)
-	if err != nil || (realmURL.Scheme != "https" && realmURL.Scheme != "http") {
-		return "", fmt.Errorf("registry %s returned an invalid token realm %q", host, realm)
+	if scope == "" {
+		scope = pullScope(challengeScope, repo)
 	}
-	if !allowedTokenHost(host, realmURL.Hostname()) {
-		return "", fmt.Errorf("registry %s redirected auth to foreign realm host %q", host, realmURL.Hostname())
-	}
-	u := realm + "?service=" + url.QueryEscape(service) + "&scope=" + url.QueryEscape(pullScope(scope, repo))
-	req2, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	realmURL, err := validateTokenRealm(host, realm)
 	if err != nil {
 		return "", err
 	}
-	if u2, p := GetCredentials(host); u2 != "" || p != "" {
-		req2.SetBasicAuth(u2, p)
+	if err := checkRegistryHostNotInternal(realmURL.Host); err != nil {
+		return "", err
+	}
+	query := realmURL.Query()
+	query.Set("service", service)
+	query.Set("scope", scope)
+	realmURL.RawQuery = query.Encode()
+	req2, err := http.NewRequestWithContext(ctx, "GET", realmURL.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	if username != "" || password != "" {
+		req2.SetBasicAuth(username, password)
 	}
 	resp2, err := httpClient.Do(req2)
 	if err != nil {
@@ -87,11 +115,14 @@ func registryChallengeToken(ctx context.Context, host, repo string) (string, err
 	}
 	defer resp2.Body.Close()
 	if resp2.StatusCode < http.StatusOK || resp2.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(resp2.Body)
-		return "", fmt.Errorf("token HTTP %d: %s", resp2.StatusCode, string(body))
+		return "", fmt.Errorf("token HTTP %d: %s", resp2.StatusCode, readRegistryError(resp2))
+	}
+	body, err := readRegistryBody(resp2, maxRegistryResponseBody)
+	if err != nil {
+		return "", err
 	}
 	var ar authResponse
-	if err := json.NewDecoder(resp2.Body).Decode(&ar); err != nil {
+	if err := json.Unmarshal(body, &ar); err != nil {
 		return "", err
 	}
 	if ar.Token != "" {
@@ -120,6 +151,28 @@ var allowedTokenHosts = map[string][]string{
 	"registry-1.docker.io": {"auth.docker.io", "registry-1.docker.io", "registry.docker.io"},
 	"registry.docker.io":   {"auth.docker.io", "registry-1.docker.io", "registry.docker.io"},
 	"docker.io":            {"auth.docker.io", "registry-1.docker.io", "registry.docker.io"},
+}
+
+// validateTokenRealm checks the token realm advertised by a registry
+// challenge. The realm must be https on the standard port and must belong to
+// the registry itself or to one of its known auth hosts (see allowedTokenHosts).
+//
+// The realm host is deliberately not checked against the user-facing registry
+// allowlist: that list names registries (for example docker.io), while the
+// auth host of such a registry (auth.docker.io) is an implementation detail.
+// Requiring it there rejected every Docker Hub pull under strict mode.
+func validateTokenRealm(registryHost, realm string) (*url.URL, error) {
+	realmURL, err := url.Parse(realm)
+	if err != nil || realmURL.Scheme != "https" || realmURL.Hostname() == "" {
+		return nil, fmt.Errorf("registry %s returned an invalid token realm %q", registryHost, realm)
+	}
+	if realmURL.Port() != "" && realmURL.Port() != "443" {
+		return nil, fmt.Errorf("registry %s returned a token realm on a non-standard port", registryHost)
+	}
+	if !allowedTokenHost(registryHost, realmURL.Hostname()) {
+		return nil, fmt.Errorf("registry %s redirected auth to foreign realm host %q", registryHost, realmURL.Hostname())
+	}
+	return realmURL, nil
 }
 
 // allowedTokenHost reports whether realmHost may receive credentials meant
@@ -158,8 +211,6 @@ func parseBearerChallenge(header string) (realm, service, scope string) {
 	}
 	return realm, service, scope
 }
-
-var httpClient = &http.Client{Timeout: 300 * time.Second}
 
 // PullContext is like Pull but accepts a context for cancellation and timeout control.
 func PullContext(ctx context.Context, ref string) (*Image, error) {
@@ -299,18 +350,37 @@ func PullWithPlatformContext(ctx context.Context, ref, platformOS, platformArch 
 }
 
 func getResolvedManifest(repo, ref, token, platformOS, platformArch string) (*ManifestV2, error) {
-	m, raw, err := fetchRawManifest(repo, ref, token)
+	return getResolvedManifestWithContext(context.Background(), repo, ref, token, platformOS, platformArch)
+}
+
+func fetchRawManifest(repo, ref, token string) (*ManifestV2, []byte, error) {
+	return fetchRawManifestWithContext(context.Background(), repo, ref, token)
+}
+
+const maxManifestDepth = 8
+
+func getResolvedManifestWithContext(ctx context.Context, repo, ref, token, platformOS, platformArch string) (*ManifestV2, error) {
+	return getResolvedManifestDepth(ctx, repo, ref, token, platformOS, platformArch, 0, make(map[string]bool))
+}
+
+func getResolvedManifestDepth(ctx context.Context, repo, ref, token, platformOS, platformArch string, depth int, seen map[string]bool) (*ManifestV2, error) {
+	if depth > maxManifestDepth {
+		return nil, fmt.Errorf("manifest list depth exceeds %d", maxManifestDepth)
+	}
+	if seen[ref] {
+		return nil, fmt.Errorf("manifest list cycle at %s", shortDigest(ref))
+	}
+	seen[ref] = true
+	m, raw, err := fetchRawManifestWithContext(ctx, repo, ref, token)
 	if err != nil {
 		return nil, err
 	}
-
 	if m.MediaType == "application/vnd.docker.distribution.manifest.list.v2+json" ||
 		m.MediaType == "application/vnd.oci.image.index.v1+json" {
 		var list ManifestList
 		if err := json.Unmarshal(raw, &list); err != nil {
 			return nil, fmt.Errorf("parse manifest list: %w", err)
 		}
-
 		targetArch := platformArch
 		targetOS := platformOS
 		if targetArch == "" {
@@ -319,7 +389,6 @@ func getResolvedManifest(repo, ref, token, platformOS, platformArch string) (*Ma
 		if targetOS == "" {
 			targetOS = "linux"
 		}
-
 		var targetDigest string
 		for _, entry := range list.Manifests {
 			if entry.Platform.Architecture == targetArch && entry.Platform.OS == targetOS {
@@ -334,9 +403,8 @@ func getResolvedManifest(repo, ref, token, platformOS, platformArch string) (*Ma
 			return nil, fmt.Errorf("no suitable manifest found in list")
 		}
 		fmt.Printf("  Resolved multi-arch to %s\n", shortDigest(targetDigest))
-		return getResolvedManifest(repo, targetDigest, token, platformOS, platformArch)
+		return getResolvedManifestDepth(ctx, repo, targetDigest, token, platformOS, platformArch, depth+1, seen)
 	}
-
 	if m.SchemaVersion == 0 || len(m.Layers) == 0 {
 		var v2 ManifestV2
 		if err := json.Unmarshal(raw, &v2); err != nil {
@@ -347,42 +415,38 @@ func getResolvedManifest(repo, ref, token, platformOS, platformArch string) (*Ma
 		}
 		return &v2, nil
 	}
-
 	return m, nil
 }
 
-func fetchRawManifest(repo, ref, token string) (*ManifestV2, []byte, error) {
+func fetchRawManifestWithContext(ctx context.Context, repo, ref, token string) (*ManifestV2, []byte, error) {
 	host, repoPath := registryHostAndRepo(repo)
 	u := fmt.Sprintf("https://%s/v2/%s/manifests/%s", host, repoPath, ref)
-	req, _ := http.NewRequest("GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, nil, err
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept",
 		"application/vnd.docker.distribution.manifest.v2+json,"+
 			"application/vnd.oci.image.manifest.v1+json,"+
 			"application/vnd.docker.distribution.manifest.list.v2+json,"+
 			"application/vnd.oci.image.index.v1+json")
-
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, readRegistryError(resp))
 	}
-
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readRegistryBody(resp, maxRegistryResponseBody)
 	if err != nil {
 		return nil, nil, err
 	}
-
 	var m ManifestV2
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, nil, fmt.Errorf("parse manifest: %w", err)
 	}
-
 	return &m, raw, nil
 }
 
@@ -446,23 +510,26 @@ func getManifest(repo, ref, token string) (*ManifestV2, error) {
 }
 
 func downloadBlob(repo, digest, token string) ([]byte, error) {
+	return downloadBlobWithContext(context.Background(), repo, digest, token)
+}
+
+func downloadBlobWithContext(ctx context.Context, repo, digest, token string) ([]byte, error) {
 	host, repoPath := registryHostAndRepo(repo)
 	u := fmt.Sprintf("https://%s/v2/%s/blobs/%s", host, repoPath, digest)
-	req, _ := http.NewRequest("GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
-
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, readRegistryError(resp))
 	}
-
-	data, err := io.ReadAll(resp.Body)
+	data, err := readRegistryBody(resp, maxConfigBlobSize)
 	if err != nil {
 		return nil, err
 	}
@@ -486,11 +553,13 @@ func downloadBlobToFile(repo, digest, token, dest string, onProgress progressFn)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, readRegistryError(resp))
 	}
 
 	contentLength := resp.ContentLength
+	if contentLength > maxLayerDownloadSize {
+		return fmt.Errorf("layer exceeds %d bytes", maxLayerDownloadSize)
+	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".cardinal-layer-*")
 	if err != nil {
@@ -505,35 +574,20 @@ func downloadBlobToFile(repo, digest, token, dest string, onProgress progressFn)
 
 	hasher := sha256.New()
 	writer := io.MultiWriter(tmp, hasher)
-	if contentLength > 0 && onProgress != nil {
-		written := int64(0)
-		buf := make([]byte, 32*1024)
-		for {
-			n, readErr := resp.Body.Read(buf)
-			if n > 0 {
-				if _, writeErr := writer.Write(buf[:n]); writeErr != nil {
-					return writeErr
-				}
-				written += int64(n)
-				onProgress(int(written * 100 / contentLength))
-			}
-			if readErr == io.EOF {
-				break
-			}
-			if readErr != nil {
-				return readErr
-			}
-		}
-		if err := tmp.Sync(); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-	} else {
-		if _, err := io.Copy(writer, resp.Body); err != nil {
-			_ = tmp.Close()
-			return err
-		}
+	limited := &io.LimitedReader{R: resp.Body, N: maxLayerDownloadSize + 1}
+	written, copyErr := io.Copy(writer, limited)
+	if copyErr != nil {
+		_ = tmp.Close()
+		return copyErr
 	}
+	if written > maxLayerDownloadSize {
+		_ = tmp.Close()
+		return fmt.Errorf("layer exceeds %d bytes", maxLayerDownloadSize)
+	}
+	if onProgress != nil && contentLength > 0 {
+		onProgress(int(written * 100 / contentLength))
+	}
+
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return err
@@ -628,123 +682,18 @@ func getTokenWithContext(ctx context.Context, repo string) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("token HTTP %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("token HTTP %d: %s", resp.StatusCode, readRegistryError(resp))
+	}
+	body, err := readRegistryBody(resp, maxRegistryResponseBody)
+	if err != nil {
+		return "", err
 	}
 	var ar authResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ar); err != nil {
+	if err := json.Unmarshal(body, &ar); err != nil {
 		return "", err
 	}
 	if ar.Token != "" {
 		return ar.Token, nil
 	}
 	return ar.AccessToken, nil
-}
-
-func getResolvedManifestWithContext(ctx context.Context, repo, ref, token, platformOS, platformArch string) (*ManifestV2, error) {
-	m, raw, err := fetchRawManifestWithContext(ctx, repo, ref, token)
-	if err != nil {
-		return nil, err
-	}
-	if m.MediaType == "application/vnd.docker.distribution.manifest.list.v2+json" ||
-		m.MediaType == "application/vnd.oci.image.index.v1+json" {
-		var list ManifestList
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return nil, fmt.Errorf("parse manifest list: %w", err)
-		}
-		targetArch := platformArch
-		targetOS := platformOS
-		if targetArch == "" {
-			targetArch = "amd64"
-		}
-		if targetOS == "" {
-			targetOS = "linux"
-		}
-		var targetDigest string
-		for _, entry := range list.Manifests {
-			if entry.Platform.Architecture == targetArch && entry.Platform.OS == targetOS {
-				targetDigest = entry.Digest
-				break
-			}
-		}
-		if targetDigest == "" && len(list.Manifests) > 0 {
-			targetDigest = list.Manifests[0].Digest
-		}
-		if targetDigest == "" {
-			return nil, fmt.Errorf("no suitable manifest found in list")
-		}
-		fmt.Printf("  Resolved multi-arch to %s\n", shortDigest(targetDigest))
-		return getResolvedManifestWithContext(ctx, repo, targetDigest, token, platformOS, platformArch)
-	}
-	if m.SchemaVersion == 0 || len(m.Layers) == 0 {
-		var v2 ManifestV2
-		if err := json.Unmarshal(raw, &v2); err != nil {
-			return nil, fmt.Errorf("parse manifest v2: %w", err)
-		}
-		if v2.SchemaVersion == 0 || len(v2.Layers) == 0 {
-			return nil, fmt.Errorf("unrecognized manifest format (mediaType: %s)", m.MediaType)
-		}
-		return &v2, nil
-	}
-	return m, nil
-}
-
-func fetchRawManifestWithContext(ctx context.Context, repo, ref, token string) (*ManifestV2, []byte, error) {
-	host, repoPath := registryHostAndRepo(repo)
-	u := fmt.Sprintf("https://%s/v2/%s/manifests/%s", host, repoPath, ref)
-	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept",
-		"application/vnd.docker.distribution.manifest.v2+json,"+
-			"application/vnd.oci.image.manifest.v1+json,"+
-			"application/vnd.docker.distribution.manifest.list.v2+json,"+
-			"application/vnd.oci.image.index.v1+json")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
-	}
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, nil, err
-	}
-	var m ManifestV2
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, nil, fmt.Errorf("parse manifest: %w", err)
-	}
-	return &m, raw, nil
-}
-
-func downloadBlobWithContext(ctx context.Context, repo, digest, token string) ([]byte, error) {
-	host, repoPath := registryHostAndRepo(repo)
-	u := fmt.Sprintf("https://%s/v2/%s/blobs/%s", host, repoPath, digest)
-	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
-	}
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyDigest(data, digest); err != nil {
-		return nil, err
-	}
-	return data, nil
 }

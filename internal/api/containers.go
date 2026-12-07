@@ -9,16 +9,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cardinal/internal/container"
 	"cardinal/internal/image"
+	"cardinal/internal/network"
 	"cardinal/internal/state"
 )
 
@@ -296,7 +299,7 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CreateContainerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeCreateRequest(r, &req); err != nil {
 		writeError(w, 400, fmt.Sprintf("invalid JSON: %v", err))
 		return
 	}
@@ -306,23 +309,25 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pull the image
-	img, err := image.Pull(req.Image)
-	if err != nil {
-		writeError(w, 404, fmt.Sprintf("image %s not found: %v", req.Image, err))
+	// Reject malformed references before any network contact.
+	if err := image.ValidateReference(req.Image); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid image reference %q: %v", req.Image, err))
 		return
 	}
 
 	name := req.Hostname
 	if name == "" {
 		// Generate from image name
-		parts := strings.Split(img.Name, "/")
-		name = parts[len(parts)-1]
+		name = image.DefaultContainerName(req.Image)
 		if existing := container.FindByName(name); existing != nil {
 			name = name + "_" + strconv.FormatInt(time.Now().UnixNano()%10000, 10)
 		}
 	} else if existing := container.FindByName(name); existing != nil {
 		writeError(w, http.StatusConflict, fmt.Sprintf("container name already in use: %s", name))
+		return
+	}
+	if !validContainerName(name) {
+		writeError(w, http.StatusBadRequest, "invalid container name (letters, digits, dot, dash, underscore; max 63 chars)")
 		return
 	}
 
@@ -335,12 +340,23 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(hostKey, "/") {
 				proto = strings.Split(hostKey, "/")[1]
 			}
-			containerPort, _ := strconv.Atoi(containerPortStr)
-
+			containerPort, err := parseDockerPort(containerPortStr)
+			if err != nil || (proto != "tcp" && proto != "udp") {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid exposed port %q", hostKey))
+				return
+			}
 			for _, b := range bindings {
+				if b.HostIP != "" && net.ParseIP(b.HostIP) == nil {
+					writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid host IP %q", b.HostIP))
+					return
+				}
 				hostPort := 0
 				if b.HostPort != "" {
-					hostPort, _ = strconv.Atoi(b.HostPort)
+					hostPort, err = strconv.Atoi(b.HostPort)
+					if err != nil || hostPort < 0 || hostPort > 65535 {
+						writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid host port %q", b.HostPort))
+						return
+					}
 				}
 				ports = append(ports, container.PortMap{
 					HostPort:      hostPort,
@@ -359,13 +375,15 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(key, "/") {
 				proto = strings.Split(key, "/")[1]
 			}
-			p, _ := strconv.Atoi(portStr)
-			if p > 0 {
-				ports = append(ports, container.PortMap{
-					ContainerPort: p,
-					Protocol:      proto,
-				})
+			p, err := parseDockerPort(portStr)
+			if err != nil || (proto != "tcp" && proto != "udp") {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid exposed port %q", key))
+				return
 			}
+			ports = append(ports, container.PortMap{
+				ContainerPort: p,
+				Protocol:      proto,
+			})
 		}
 	} // Parse volumes from HostConfig.Binds
 
@@ -412,7 +430,8 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 		case "always", "on-failure", "unless-stopped", "no":
 			restart = req.HostConfig.RestartPolicy.Name
 		default:
-			restart = "no"
+			writeError(w, http.StatusBadRequest, "invalid restart policy")
+			return
 		}
 	}
 
@@ -459,6 +478,11 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.HostConfig != nil && len(req.HostConfig.ExtraHosts) > 0 {
+		writeError(w, http.StatusBadRequest, "ExtraHosts is not supported; use DNS configuration")
+		return
+	}
+
 	// Resource limits
 	var memLimit int64
 	var cpuCount float64
@@ -471,12 +495,38 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 		diskLimit = req.HostConfig.DiskLimit
 	}
 
+	if memLimit < 0 || diskLimit < 0 || req.HostConfig != nil && req.HostConfig.NanoCPUs < 0 {
+		writeError(w, http.StatusBadRequest, "resource limits must not be negative")
+		return
+	}
+	if cpuCount < 0 || cpuCount > 1024 {
+		writeError(w, http.StatusBadRequest, "invalid CPU limit")
+		return
+	}
+	for _, server := range dns {
+		if net.ParseIP(server) == nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid DNS server %q", server))
+			return
+		}
+	}
+	healthcheck, err := healthcheckFromDocker(req.Healthcheck)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	// Network mode
 	networkMode := "bridge"
 	if req.HostConfig != nil && req.HostConfig.NetworkMode != "" {
 		networkMode = req.HostConfig.NetworkMode
 	}
 
+	if networkMode != "bridge" && networkMode != "host" && networkMode != "none" {
+		if _, err := network.LoadNetwork(networkMode); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown network mode %q", networkMode))
+			return
+		}
+	}
 	// Entrypoint
 	var entrypoint string
 	if len(req.Entrypoint) > 0 {
@@ -485,35 +535,53 @@ func handleContainersCreate(w http.ResponseWriter, r *http.Request) {
 
 	// Working dir
 	workdir := req.WorkingDir
+	if workdir != "" && !filepath.IsAbs(workdir) {
+		writeError(w, http.StatusBadRequest, "WorkingDir must be absolute")
+		return
+	}
 
 	opts := container.CreateOpts{
-		Name:          name,
-		Cmd:           req.Cmd,
-		Ports:         ports,
-		Volumes:       volumes,
-		Env:           env,
-		Hostname:      name,
-		Restart:       restart,
-		Detach:        true,
-		Labels:        labels,
-		CapAdd:        capAdd,
-		CapDrop:       capDrop,
-		MemoryLimit:   memLimit,
-		CPUCount:      cpuCount,
-		DiskLimit:     diskLimit,
-		NetworkMode:   networkMode,
-		Entrypoint:    entrypoint,
-		WorkingDir:    workdir,
-		DNS:           dns,
-		User:          req.User,
-		StartupScript: req.StartupScript,
+		Name:               name,
+		Cmd:                req.Cmd,
+		Ports:              ports,
+		Volumes:            volumes,
+		Env:                env,
+		Hostname:           name,
+		Restart:            restart,
+		Detach:             true,
+		Labels:             labels,
+		CapAdd:             capAdd,
+		CapDrop:            capDrop,
+		AllowDangerousCaps: allowDangerous,
+		AllowRoot:          allowRoot,
+		MemoryLimit:        memLimit,
+		CPUCount:           cpuCount,
+		DiskLimit:          diskLimit,
+		NetworkMode:        networkMode,
+		Entrypoint:         entrypoint,
+		WorkingDir:         workdir,
+		DNS:                dns,
+		User:               req.User,
+		ReadonlyRootfs:     req.HostConfig != nil && req.HostConfig.ReadonlyRootfs,
+		Healthcheck:        healthcheck,
+		StartupScript:      req.StartupScript,
+	}
+
+	// The image is pulled only after every request field has been validated,
+	// so a rejected request never causes registry traffic.
+	img, pullErr := image.Pull(req.Image)
+	if pullErr != nil {
+		writeError(w, 404, fmt.Sprintf("image %s not found: %v", req.Image, pullErr))
+		return
 	}
 
 	c := container.New(img, opts)
 	if err := c.Save(); err != nil {
+		container.LogContainerEvent(container.AuditEventCreate, c, false, err)
 		writeError(w, 500, fmt.Sprintf("save container: %v", err))
 		return
 	}
+	container.LogContainerEvent(container.AuditEventCreate, c, true, nil)
 
 	if err := c.Start(); err != nil {
 		// Clean up the saved container file so it does not appear as a
@@ -662,9 +730,11 @@ func handleContainerRestart(w http.ResponseWriter, r *http.Request, c *container
 	}
 	c.Status = container.Created
 	if err := c.Start(); err != nil {
+		container.LogContainerEvent(container.AuditEventRestart, c, false, err)
 		writeError(w, 500, fmt.Sprintf("restart: %v", err))
 		return
 	}
+	container.LogContainerEvent(container.AuditEventRestart, c, true, nil)
 	writeJSON(w, 204, nil)
 }
 
@@ -823,45 +893,100 @@ func handleContainerUpdate(w http.ResponseWriter, r *http.Request, c *container.
 	})
 }
 
+func decodeCreateRequest(r *http.Request, target interface{}) error {
+	decoder := json.NewDecoder(io.LimitReader(r.Body, maxRequestBody+1))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var extra interface{}
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("request must contain exactly one JSON object")
+	}
+	return nil
+}
+
+func parseDockerPort(value string) (int, error) {
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid port %q", value)
+	}
+	return port, nil
+}
+
+func healthcheckFromDocker(hc *DockerHealthcheck) (*container.HealthcheckConfig, error) {
+	if hc == nil {
+		return nil, nil
+	}
+	if hc.Interval < 0 || hc.Timeout < 0 || hc.Retries < 0 {
+		return nil, fmt.Errorf("healthcheck values must not be negative")
+	}
+	if len(hc.Test) == 0 || len(hc.Test) == 1 && hc.Test[0] == "NONE" {
+		return nil, nil
+	}
+	var command string
+	switch hc.Test[0] {
+	case "CMD":
+		if len(hc.Test) < 2 {
+			return nil, fmt.Errorf("CMD healthcheck requires a command")
+		}
+		command = strings.Join(hc.Test[1:], " ")
+	case "CMD-SHELL":
+		if len(hc.Test) != 2 || strings.TrimSpace(hc.Test[1]) == "" {
+			return nil, fmt.Errorf("CMD-SHELL healthcheck requires one shell command")
+		}
+		command = hc.Test[1]
+	default:
+		return nil, fmt.Errorf("unsupported healthcheck test type %q", hc.Test[0])
+	}
+	return &container.HealthcheckConfig{Cmd: command, Interval: hc.Interval, Timeout: hc.Timeout, Retries: hc.Retries}, nil
+}
+
 func handleContainerLogs(w http.ResponseWriter, r *http.Request, c *container.Container) {
 	if r.Method != "GET" {
 		writeError(w, 405, "method not allowed")
 		return
 	}
-
 	tailStr := r.URL.Query().Get("tail")
 	follow := r.URL.Query().Get("follow") == "1"
 	stdout := r.URL.Query().Get("stdout") != "0"
 	stderr := r.URL.Query().Get("stderr") != "0"
+	tail := 0
+	if tailStr != "" && tailStr != "all" {
+		if parsed, err := strconv.Atoi(tailStr); err == nil && parsed > 0 {
+			tail = parsed
+		}
+	}
 
 	logPath := state.LogPath(c.ID)
-	data, err := os.ReadFile(logPath)
+	f, err := os.Open(logPath)
 	if err != nil {
 		writeError(w, 500, fmt.Sprintf("read logs: %v", err))
 		return
 	}
-	sent := int64(len(data))
-
-	// Apply tail
-	if tailStr != "" && tailStr != "all" {
-		tail, err := strconv.Atoi(tailStr)
-		if err == nil && tail > 0 {
-			lines := strings.Split(string(data), "\n")
-			if tail < len(lines) {
-				lines = lines[len(lines)-tail:]
-			}
-			data = []byte(strings.Join(lines, "\n"))
-		}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, 500, fmt.Sprintf("stat logs: %v", err))
+		return
 	}
+	data, err := readBoundedLogTail(f, info.Size(), tail, maxLogResponse)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, errLogTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	sent := info.Size()
 
-	// Docker API log format: 8-byte header + data per frame
-	// For simplicity, just return raw text
 	if stdout && !stderr {
 		w.Header().Set("Content-Type", "application/vnd.docker.raw-stream")
 	} else {
 		w.Header().Set("Content-Type", "text/plain")
 	}
-	w.WriteHeader(200)
+	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(data); err != nil {
 		return
 	}
@@ -880,34 +1005,66 @@ func handleContainerLogs(w http.ResponseWriter, r *http.Request, c *container.Co
 			return
 		case <-ticker.C:
 			fi, err := os.Stat(logPath)
-			if err != nil {
+			if err != nil || fi.Size() < sent {
+				_ = f.Close()
+				f, err = os.Open(logPath)
+				if err != nil {
+					return
+				}
 				sent = 0
-				continue
-			}
-			if fi.Size() < sent {
-				sent = 0 // rotated: fresh log after `start`
+				fi, err = f.Stat()
+				if err != nil {
+					return
+				}
 			}
 			if fi.Size() == sent {
 				continue
 			}
-			f, err := os.Open(logPath)
-			if err != nil {
-				sent = 0
-				continue
+			if _, err := f.Seek(sent, io.SeekStart); err != nil {
+				return
 			}
-			_, err = f.Seek(sent, io.SeekStart)
-			if err == nil {
-				var n int64
-				n, err = io.Copy(w, f)
-				sent += n
-				flusher.Flush()
-			}
-			_ = f.Close()
-			if err != nil {
+			n, err := io.CopyN(w, io.LimitReader(f, maxLogFollowChunk), maxLogFollowChunk)
+			sent += n
+			flusher.Flush()
+			if err != nil && err != io.EOF {
 				return
 			}
 		}
 	}
+}
+
+const (
+	maxLogResponse    = 8 << 20
+	maxLogFollowChunk = 1 << 20
+)
+
+var errLogTooLarge = errors.New("log response exceeds limit; use tail=N")
+
+func readBoundedLogTail(f *os.File, size int64, tail int, limit int64) ([]byte, error) {
+	if size <= 0 {
+		return nil, nil
+	}
+	start := int64(0)
+	if size > limit {
+		if tail <= 0 {
+			return nil, errLogTooLarge
+		}
+		start = size - limit
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, err
+	}
+	if tail > 0 {
+		lines := bytes.Split(data, []byte("\n"))
+		if len(lines) > tail {
+			data = bytes.Join(lines[len(lines)-tail:], []byte("\n"))
+		}
+	}
+	return data, nil
 }
 
 func handleContainerTop(w http.ResponseWriter, r *http.Request, c *container.Container) {
@@ -1013,6 +1170,33 @@ func handleContainerRename(w http.ResponseWriter, r *http.Request, c *container.
 	writeJSON(w, 200, OKResponse{Message: "renamed"})
 }
 
+const maxExecOutput = 8 << 20
+
+var errExecOutputLimit = errors.New("exec output limit exceeded")
+
+type boundedOutput struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	remaining *int64
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if int64(len(p)) > *b.remaining {
+		return 0, errExecOutputLimit
+	}
+	n, err := b.buf.Write(p)
+	*b.remaining -= int64(n)
+	return n, err
+}
+
+func (b *boundedOutput) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func handleContainerExec(w http.ResponseWriter, r *http.Request, c *container.Container) {
 	if r.Method != "POST" {
 		writeError(w, 405, "method not allowed")
@@ -1039,8 +1223,14 @@ func handleContainerExec(w http.ResponseWriter, r *http.Request, c *container.Co
 		writeError(w, 400, "interactive exec requires a TTY; use local `cardinal exec -it` or the wings terminal")
 		return
 	}
-	var stdout, stderr bytes.Buffer
-	runErr := c.ExecOptsIO(req.Cmd, false, false, nil, &stdout, &stderr)
+	var budget int64 = maxExecOutput
+	stdout := &boundedOutput{remaining: &budget}
+	stderr := &boundedOutput{remaining: &budget}
+	runErr := c.ExecOptsIO(req.Cmd, false, false, nil, stdout, stderr)
+	if errors.Is(runErr, errExecOutputLimit) {
+		writeError(w, http.StatusRequestEntityTooLarge, "exec output exceeds limit")
+		return
+	}
 	if runErr != nil && execExitCode(runErr) == -1 {
 		writeError(w, 500, fmt.Sprintf("exec: %v", runErr))
 		return

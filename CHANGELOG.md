@@ -5,6 +5,154 @@
 
 ## Unreleased
 
+## 2.4.14 (2026-11-08)
+
+### Security
+
+- **Healthcheck Execution Hardening**:
+  `execHealthcheck` in `internal/container/start.go` now routes container healthcheck
+  commands through `exec-helper` with `context.WithTimeout`, dropped capabilities, and
+  cleansed daemon environment variables, preventing host root execution leaks and potential
+  container escape via compromised shells.
+
+- **Container Copy (`cp`) Privilege Isolation**:
+  `CopyFromContainer` and `CopyToContainer` in `internal/container/cp.go` now enforce
+  capability dropping and unprivileged context execution through `exec-helper`, preventing
+  host takeover attacks via tampered container `/bin/tar` or `/bin/sh` binaries.
+
+- **Symlink Traversal Prevention in Volume Permissions**:
+  `InitContainer` in `internal/container/init.go` now explicitly ignores symlink entries
+  during volume `Chown`/`Chmod` recursive traversal, ensuring permissions adjustments cannot
+  be redirected to target files outside the mounted volume.
+
+- **Go Toolchain and Language Alignment**:
+  `go.mod` language version bumped to `go 1.26.10` with refreshed dependencies and vendor manifests.
+
+## 2.4.13 (2026-10-28)
+
+### Security
+
+- **Registry SSRF and DNS Rebinding Mitigation**:
+  `checkRegistryHostNotInternal` in `internal/image/allowlist.go` now resolves
+  registry hostnames via DNS and checks all resolved IP addresses, refusing
+  connections to loopback (`127.0.0.1`), private subnets, and cloud-metadata
+  addresses (`169.254.169.254`) unless `CARDINAL_ALLOW_INSECURE_REGISTRY=1` is explicitly set.
+
+- **Sensitive Credentials Isolation in Bind Mounts**:
+  `IsProtectedHostPath` in `internal/container/hostpath.go` now ensures sensitive
+  credential directories (`.ssh`, `.aws`, `.kube`, `.docker`, `.gnupg`, `.netrc`)
+  remain blocked from container mounting even if an ancestor path was allowlisted
+  in `CARDINAL_ALLOWED_HOST_PATHS`, preventing accidental credential exposure.
+
+- **Bounded Client Timeouts for Cluster Peer RPCs**:
+  Replaced unbound `http.DefaultClient` with dedicated timeout-enforced HTTP
+  clients in `internal/orchestrator/cluster.go` for node join, leave, and
+  heartbeats, ensuring unreachable peers do not stall cluster coordination loops.
+
+- **FaaS Response Size and Timeout Bounds**:
+  `forwardToFunction` in `internal/orchestrator/faas.go` now enforces a 30-second
+  client timeout and a 32 MB response size cap via `io.LimitReader`, preventing
+  unbounded memory allocation and denial-of-service risks from rogue functions.
+
+## 2.4.12 (2026-10-26)
+
+### Changed
+
+- Версия проекта поднята до `2.4.12`, маркеры версии в документации
+  синхронизированы через `scripts/sync-docs-version.sh`.
+- Тег `v2.4.12` переставлен на коммит с `VERSION=2.4.12`. Предыдущий тег
+  указывал на `2.4.11`, поэтому не проходил проверку `tag matches VERSION`
+  и не мог собрать релиз с правильной версией. Функциональных изменений в
+  этой версии нет.
+
+## 2.4.11 (2026-10-26)
+
+### Fixed
+
+- **Опубликованные порты на `127.0.0.1` теперь действительно открываются.**
+  Проброс вида `-p 127.0.0.1:8080:80` создавал правило DNAT, но трафик до
+  контейнера не доходил: ядро отбрасывало пакеты с loopback-адресом на
+  bridge-интерфейсе, а обратный NAT возвращал ответы на `127.0.0.1` и они
+  упирались в INPUT-фильтры. Теперь создаются оба согласованных правила:
+  scoped POSTROUTING MASQUERADE (`-s 127.0.0.0/8 -d <подсеть bridge>`) и
+  `net.ipv4.conf.<bridge>.route_localnet=1` для конкретного bridge. Оба
+  INPUT-guard'а пропускают `ESTABLISHED,RELATED`, поэтому ответы reverse NAT
+  не блокируются, а сами guard'ы по-прежнему fail closed. Глобальный
+  `CARDINAL_ROUTE_LOCALNET=1` остался необязательным расширенным opt-in.
+
+- **`cardinal run` больше не теряет аргументы после образа.** Парсер
+  переставлял флаги cardinal в начало команды и заодно мог утащить аргументы
+  контейнера. Теперь аргументы после имени образа сохраняются в исходном
+  порядке, если их нельзя однозначно трактовать как флаги cardinal. Команды
+  вида `cardinal run alpine echo --help` доходят до контейнера как есть.
+
+### Changed
+
+- Обновлены Go-зависимости: `github.com/prometheus/client_golang` 1.24.1 →
+  1.25.0 и `golang.org/x/sys` 0.48.0 → 0.49.0.
+- GitHub Actions переведены на Node 24: `checkout@v7`, `setup-go@v7`,
+  `upload-artifact@v7`, `download-artifact@v8`. Входные параметры, которые
+  используются в workflow, не изменились.
+
+### Removed
+
+- Удалена устаревшая npm-запись из `.github/dependabot.yml`: каталога
+  `/compose-examples` и файлов `package.json` в репозитории нет, из-за чего
+  каждый запуск Dependabot падал с `dependency_file_not_found`. Остались
+  только экосистемы `gomod` и `github-actions`.
+
+### Docs
+
+- Добавлена карта контекста для AI-агентов (`AGENTS.md`, `docs/ai/`) и
+  проверка относительных ссылок `scripts/check-docs-links.py` в CI.
+
+## 2.4.10 (2026-10-22)
+
+### Fixed
+
+- **`cardinal system prune` не освобождал тома.** Тома переживают удаление
+  контейнера: контейнер уходит, а его тома остаются сиротами. `system prune`
+  чистил контейнеры, образы, overlay и пустые логи, но тома не трогал
+  вовсе - отдельная команда `cardinal volume prune` существовала, но в общий
+  prune не входила.
+
+  На практике это выглядело так: нода без контейнеров держала 2.5 ГБ в
+  `/root/.cardinal/volumes`, `cardinal system prune` рапортовал «Nothing to
+  prune», а диск при этом был заполнен на 100% и SQLite отдавал «database or
+  disk is full» на любую запись (импорт блюпринта, логин, удаление записи).
+
+  Теперь `system prune` удаляет и тома, на которые не ссылается ни один
+  контейнер. Занятый том удалить нельзя: `RemoveVolume` перепроверяет
+  использование контейнерами.
+
+### Added
+
+- Тесты на чистку томов: сирота удаляется, том в контейнере остаётся, нода
+  без контейнеров чистится целиком.
+
+
+## 2.4.9 (2026-10-22)
+
+### Security
+
+- **Go 1.26.10 — закрыт GO-2026-6809.** Сборка рантайма переведена на
+  Go 1.26.10: это первый релиз с исправлением `crypto/x509` (недоверенные
+  скомпрометированные промежуточные сертификаты). В Go 1.26.9 уязвимость
+  присутствовала, поэтому рантайм на ней оставался под уязвимостью к
+  проверке цепочек сертификатов.
+
+  Затронуты `go.mod` (`toolchain go1.26.10`) и все сборочные воркфлоу:
+  `build.yml`, `e2e.yml`, `scheduled.yml`.
+
+  Обновление на узле:
+
+      sudo cardinal update
+
+### Changed
+
+- Требование Go в сборке: 1.26.10 вместо 1.26.9.
+
+
 ## 2.4.8 (2026-10-20)
 
 ### Fixed
@@ -695,7 +843,7 @@
 - Accept canonical and compatibility JSON field names for startup scripts.
 
 <!-- cardinal-current-release:start -->
-> Current release: **v2.4.8**. Detailed release notes below are maintained manually.
+> Current release: **v2.4.14**. Detailed release notes below are maintained manually.
 <!-- cardinal-current-release:end -->
 
 ## 1.25.3 (2026-08-17)

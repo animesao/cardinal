@@ -38,9 +38,11 @@ func Restart(args []string) {
 
 	c.ResetRestartGuard()
 	if err := c.Start(); err != nil {
+		container.LogContainerEvent(container.AuditEventRestart, c, false, err)
 		fmt.Fprintf(os.Stderr, "Error starting: %v\n", err)
 		exitFunc(1)
 	}
+	container.LogContainerEvent(container.AuditEventRestart, c, true, nil)
 
 	fmt.Println(shortID(c.ID))
 }

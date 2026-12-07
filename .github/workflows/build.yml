@@ -23,15 +23,14 @@ name: build
 #   2. test              go test -race + coverage + fuzz smoke
 #   3. build matrix      linux/amd64 and linux/arm64 with -trimpath,
 #                        -buildid= reproducible flags + sha256 sidecars
-#   4. cosign            optional; only if COSIGN_PRIVATE_KEY is set
+#   4. cosign            mandatory keyless signature for tagged releases
 #   5. release           tag-only: attach every artefact, publish notes
 #   6. sbom              SPDX-JSON via anchore/sbom-action (continue-on-error);
 #                        runs AFTER the release is published, because the action
 #                        attaches the file to an existing release only
 #
-# Action versions are pinned to a known-good major. Dependabot is asked
-# to ignore major-bumps via .github/dependabot.yml so this file does
-# not silently flip to v5/v6/v7.
+# Actions are pinned to immutable commit SHAs. Tagged releases require a
+# keyless signature over the complete checksum manifest.
 
 on:
   push:
@@ -50,7 +49,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write   # release: write tag + assets
+  contents: read
 
 jobs:
   tag-consistency:
@@ -58,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: a pushed tag must match VERSION
         # v2.3.4 and v2.4.4 were both cut without bumping VERSION, which left
@@ -90,11 +89,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: "1.26.9"
+          go-version: "1.26.11"
           cache: true
 
       - name: golangci-lint
@@ -107,14 +106,14 @@ jobs:
 
       - name: govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
           govulncheck ./...
 
       - name: checkout full history (for the secret scan)
         # Полная история обязательна: в shallow-клоне `git log -p -1`
         # показывает всё дерево как только что добавленное, и примеры в
         # документации ловятся как секреты. С историей diff настоящий.
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
 
@@ -123,7 +122,7 @@ jobs:
         # демона в .py/.toml/.env живёт в бэкапах и архивах, .gitignore
         # его не спасает. Полное сканирование истории — в scheduled.yml,
         # здесь — то, что попало в текущий push.
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
@@ -138,6 +137,9 @@ jobs:
 
       - name: docs version marker
         run: sh scripts/sync-docs-version.sh --check
+
+      - name: docs relative links
+        run: python3 scripts/check-docs-links.py
 
       - name: scripts/audit.sh
         # We deliberately do NOT pass --strict here: --strict exits
@@ -156,18 +158,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: "1.26.9"
+          go-version: "1.26.11"
           cache: true
 
       # We split `./...` into per-package invocations so a failing
       # package surfaces its name in the GH Actions UI rather than
       # being buried inside a single composite log block. CGO is
       # explicitly enabled because `-race` requires it; the default
-      # for actions/setup-go@v5 + go-version "1.26.9" is otherwise
+      # for actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 + go-version "1.26.11" is otherwise
       # CGO_ENABLED=1 on linux/amd64 runners, but we set it here to
       # defend against any future runner image change.
       - name: go test -race (per package, cgo enabled)
@@ -222,7 +224,7 @@ jobs:
           done
 
       - name: upload coverage artefact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: coverage-${{ github.run_id }}
           path: coverage.out
@@ -238,11 +240,11 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: "1.26.9"
+          go-version: "1.26.11"
           cache: true
 
       - name: Reproducible cross-compile
@@ -259,14 +261,14 @@ jobs:
           sha256sum dist/cardinal-linux-${ARCH} | tee dist/cardinal-linux-${ARCH}.sha256
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cardinal-linux-${{ matrix.goarch }}
           path: dist/cardinal-linux-${{ matrix.goarch }}
           retention-days: 90
 
       - name: Upload sha256 sidecar
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cardinal-linux-${{ matrix.goarch }}.sha256
           path: dist/cardinal-linux-${{ matrix.goarch }}.sha256
@@ -276,6 +278,9 @@ jobs:
   # composite artefacts (sha256sums.txt, SPDX SBOM, cosign sig) and
   # optionally publishes the GitHub Release.
   release:
+    permissions:
+      contents: write      # publish the signed release
+      id-token: write      # keyless cosign signing
     name: assemble + (publish on tag)
     needs: build
     runs-on: ubuntu-latest
@@ -286,12 +291,12 @@ jobs:
     if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped')
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
 
       - name: Download all artefacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: dist
 
@@ -316,12 +321,12 @@ jobs:
       # pushes because `goreleaser release` requires a version number;
       # we take it from `${{ github.ref_name }}` (e.g. `v1.24.14`).
       # --skip=publish overrides goreleaser's own GitHub Release
-      # publishing step so softprops/action-gh-release@v2 stays in
+      # publishing step so softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 stays in
       # charge of attaching files (we want to attach the SBOM and
       # cosign signatures alongside, not just goreleaser's outputs).
       # Use the official `goreleaser-action`. It downloads a
       # precompiled goreleaser binary (~60 MiB) instead of going
-      # through `go install`, which on Go 1.26.9 fetches an
+      # through `go install`, which on Go 1.26.11 fetches an
       # enormous transitive dependency tree (AWS, Azure, GCP,
       # gitea, gitlab, sigstore, OCI/, snap/, brew/, etc. — the
       # latest log showed 250+ downloads before the step could
@@ -330,11 +335,11 @@ jobs:
       # keeps the major-bump-aware dependabot policy intact.
       - name: Run goreleaser release (skips publish+announce)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a
         with:
           # Tag pushes only — the goreleaser-action reads
           # github.tag_name by default; keep the default behaviour.
-          version: v2.4.5
+          version: '~> v2'
           args: release --clean --skip=publish --skip=announce --timeout 30m
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -410,6 +415,7 @@ jobs:
 
           curl -fsSL -o /tmp/appimagetool \
             "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  /tmp/appimagetool" | sha256sum -c -
           chmod +x /tmp/appimagetool
 
           APPIMAGE_FILE="dist/cardinal_${VERSION#v}_${ARCH}.AppImage"
@@ -444,33 +450,19 @@ jobs:
 
           echo "AppImage built: ${APPIMAGE_FILE} ($(du -h "${APPIMAGE_FILE}" | cut -f1))"
 
-      # GitHub Actions does not allow the `secrets` context inside
-      # `if:` expressions: only contexts such as `github`, `vars`,
-      # `needs`, `inputs`, `matrix`, `steps.*.outputs.*`, `runner`,
-      # `job`, and `env` are supported. The supported pattern is to
-      # surface the secret as an env var on the step and then guard
-      # the step on env-presence.
-      - name: Install cosign (only when the maintainer signed a key)
-        env:
-          # Empty string when the secret is unset; this is the value
-          # we use to gate the step below.
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-        if: env.COSIGN_PRIVATE_KEY != ''
-        run: |
-          curl -fsSL -o /tmp/cosign \
-            "https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64"
-          sudo install -m 0755 /tmp/cosign /usr/local/bin/cosign
-          cosign version
+      - name: Install cosign (pinned release, verified installer)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
 
-      - name: Sign SHA256SUMS.txt (cosign)
-        env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-        if: env.COSIGN_PRIVATE_KEY != ''
+      - name: Sign SHA256SUMS.txt (mandatory keyless signature)
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           cosign sign-blob --yes \
+            --bundle dist/SHA256SUMS.txt.bundle \
             --output-signature dist/SHA256SUMS.txt.sig \
-            --output-certificate   dist/SHA256SUMS.txt.cert \
+            --output-certificate dist/SHA256SUMS.txt.cert \
             dist/SHA256SUMS.txt
 
       - name: Build release notes
@@ -507,7 +499,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
@@ -566,6 +558,7 @@ jobs:
             # появляются, только если настроен COSIGN_PRIVATE_KEY.
             dist/SHA256SUMS.txt.sig
             dist/SHA256SUMS.txt.cert
+            dist/SHA256SUMS.txt.bundle
             dist/cardinal_*_checksums.txt
             cardinal-sbom.spdx.json
           fail_on_unmatched_files: false
@@ -588,7 +581,7 @@ jobs:
       # глоб `cardinal-sbom.spdx.json` в списке файлов релиза не
       # срабатывает — загрузку делает само действие.
       - name: Generate SBOM (SPDX-JSON)
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610
         with:
           format: spdx-json
           artifact-name: cardinal-sbom.spdx.json
@@ -617,7 +610,7 @@ jobs:
 
       - name: Upload full release artefacts (npm/deb/rpm/apk/pkg.tar.zst)
         if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cardinal-release-${{ env.SAFE_REF_NAME }}
           path: |

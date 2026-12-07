@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"cardinal/internal/container"
 	"cardinal/internal/image"
 )
 
@@ -71,10 +72,15 @@ func Login(args []string) {
 		}
 	}
 
+	if err := container.InitAuditLogger(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: audit logging unavailable: %v\n", err)
+	}
 	if err := image.Login(registry, user, pass); err != nil {
+		container.LogAuditEvent(container.AuditEventAuth, "", "", false, &container.AuditDetails{Labels: map[string]string{"operation": "login", "registry": registry, "username": user}}, err)
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)
 	}
+	container.LogAuditEvent(container.AuditEventAuth, "", "", true, &container.AuditDetails{Labels: map[string]string{"operation": "login", "registry": registry, "username": user}}, nil)
 }
 
 func Logout(args []string) {
@@ -83,9 +89,15 @@ func Logout(args []string) {
 		exitFunc(1)
 	}
 
+	if err := container.InitAuditLogger(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: audit logging unavailable: %v\n", err)
+	}
 	for _, registry := range args {
 		if err := image.Logout(registry); err != nil {
+			container.LogAuditEvent(container.AuditEventAuth, "", "", false, &container.AuditDetails{Labels: map[string]string{"operation": "logout", "registry": registry}}, err)
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			continue
 		}
+		container.LogAuditEvent(container.AuditEventAuth, "", "", true, &container.AuditDetails{Labels: map[string]string{"operation": "logout", "registry": registry}}, nil)
 	}
 }

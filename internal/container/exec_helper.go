@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -38,19 +39,27 @@ import (
 
 // ExecHelperMain — точка входа helper'а. Возвращает код выхода.
 //
-// Использование: cardinal exec-helper [--profile <path>] -- <команда> [арг...]
+// Использование: cardinal exec-helper -- <команда> [арг...]
+//
+// Политика принимается ТОЛЬКО через унаследованный fd 3. Путь к профилю не
+// принимается: такой путь мог бы указывать на rootfs, контролируемый
+// контейнером.
 func ExecHelperMain(args []string) int {
-	profilePath := ExecProfilePath
+	profileFD := ExecProfileFD
 	argv := args
 
-	// Разбираем наш флаг --profile (он же используется в тестах).
 	for len(argv) > 0 {
-		if argv[0] == "--profile" {
+		if argv[0] == "--profile-fd" {
 			if len(argv) < 2 {
-				fmt.Fprintln(os.Stderr, "exec-helper: --profile requires an argument")
+				fmt.Fprintln(os.Stderr, "exec-helper: --profile-fd requires an argument")
 				return 2
 			}
-			profilePath = argv[1]
+			fd, err := strconv.Atoi(argv[1])
+			if err != nil || fd < 3 {
+				fmt.Fprintln(os.Stderr, "exec-helper: invalid profile fd")
+				return 2
+			}
+			profileFD = fd
 			argv = argv[2:]
 			continue
 		}
@@ -66,7 +75,9 @@ func ExecHelperMain(args []string) int {
 		return 2
 	}
 
-	profile, err := loadExecProfile(profilePath)
+	var profile *ExecProfile
+	var err error
+	profile, err = decodeExecProfile(os.NewFile(uintptr(profileFD), "cardinal-exec-profile"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "exec-helper: %v\n", err)
 		return 1
@@ -132,10 +143,8 @@ func applyExecProfile(p *ExecProfile) error {
 	}
 
 	if p.HasUser {
-		if p.GID > 0 {
-			if err := syscall.Setgid(p.GID); err != nil {
-				return fmt.Errorf("setgid: %w", err)
-			}
+		if err := syscall.Setgid(p.GID); err != nil {
+			return fmt.Errorf("setgid: %w", err)
 		}
 		if err := syscall.Setuid(p.UID); err != nil {
 			return fmt.Errorf("setuid: %w", err)
@@ -153,16 +162,9 @@ func applyExecProfile(p *ExecProfile) error {
 		}
 	}
 
-	// Seccomp — последним, непосредственно перед exec, и fail-closed.
-	if p.SeccompPath != "" {
-		profile, err := LoadSeccompProfile(p.SeccompPath)
-		if err != nil {
-			return fmt.Errorf("load seccomp profile: %w", err)
-		}
-		if err := ApplySeccompFilter(profile); err != nil {
-			return fmt.Errorf("apply seccomp profile: %w", err)
-		}
-	} else if err := ApplyDefaultSeccompProfile(); err != nil {
+	// Custom profiles are rejected at container start. The helper therefore
+	// always applies the same built-in profile as container init.
+	if err := ApplyDefaultSeccompProfile(); err != nil {
 		return fmt.Errorf("apply default seccomp profile: %w", err)
 	}
 	return nil
