@@ -15,26 +15,25 @@ Snap-пакеты **пока не публикуются** ни в GitHub Releas
 git clone https://github.com/animesao/cardinal.git
 cd cardinal
 snapcraft
-sudo snap install --dangerous --classic ./cardinal_*.snap
+sudo snap install --dangerous --classic ./cardinal-cli_*.snap
 ```
 
 ## Что вы получаете
 
-- Бинарник в `/snap/bin/cardinal`
+- Бинарник в `/snap/bin/cardinal-cli`
 - Classic confinement (полный доступ к системе)
-- Автоматический алиас: команда `cardinal` доступна глобально
 
 ## Проверка
 
 ```bash
-cardinal version
-cardinal doctor
+cardinal-cli version
+cardinal-cli doctor
 ```
 
 ## Удаление
 
 ```bash
-sudo snap remove cardinal
-cardinal bootstrap --remove
+sudo snap remove cardinal-cli
+cardinal-cli bootstrap --remove
 sudo rm -rf ~/.cardinal
 ```
