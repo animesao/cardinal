@@ -50,7 +50,7 @@ if [ ! -f "$BINARY" ]; then
     echo "==> Compiling..."
     CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
         go build -trimpath -buildvcs=false \
-        -ldflags="-s -w -X cardinal/cmd.version=$VERSION" \
+        -ldflags="-s -w -X cardinal/cmd.version=$(sh scripts/version.sh)" \
         -o "$BINARY" .
 fi
 

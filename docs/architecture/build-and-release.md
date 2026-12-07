@@ -200,6 +200,26 @@ namespaces, overlayfs, cgroups, or networking.
 this host. `sh` was used for `scripts/sync-docs-version.sh --check` and
 `scripts/audit.sh`.
 
+## Binary version strings
+
+`scripts/version.sh` decides what `cardinal --version` prints. `VERSION` is the
+single source; the branch changes only the label:
+
+| Build | Example |
+|---|---|
+| tag `vX.Y.Z` | `v2.4.15` |
+| `develop` | `v2.4.15-dev+a1b2c3d` |
+| other branch | `v2.4.15+a1b2c3d` |
+
+Makefile, `build.yml` and `build-deb.sh` call the script. `install.sh` and
+`install.ps1` apply the same rule when they build `develop` themselves.
+
+`VERSION` must stay equal on `main` and `develop` between releases, so that
+develop → main merges do not conflict on it. After a release lands on `main`,
+bump `VERSION` on `develop` to the next version in a normal commit. From then on
+the two branches report different base versions, and `develop` builds report
+`vNEXT-dev+SHA`.
+
 ## Before tagging a release
 
 1. Bump `VERSION`.

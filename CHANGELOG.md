@@ -9,12 +9,17 @@
 
 ### Added
 
-- **Windows installer channels**: `install.ps1` takes `-Channel stable|dev`.
-  `stable` (default) builds the tagged release `-Version` from `main` and still
-  requires `-SourceCommit`. `dev` builds the `develop` branch (`-Branch` to change
-  it) and is updated more often; it may contain unreleased changes. Without
-  `-Channel`, an interactive console is asked to choose. `-SourceCommit` is optional
-  for `dev` and pins a specific develop commit when given.
+- **Installer channels** for Windows (`install.ps1 -Channel stable|dev`) and Linux
+  (`install.sh`, `CARDINAL_CHANNEL=stable|dev`). `stable` (default) installs the
+  latest signed release from `main`. `dev` builds the `develop` branch from source
+  with a pinned Go toolchain (`install.sh` checks its archive SHA-256). `dev` is
+  updated more often and may contain unreleased changes; it is not signed.
+  `CARDINAL_SOURCE_COMMIT` / `-SourceCommit` pins a develop commit. Without a choice,
+  an interactive console is asked; non-interactive runs use `stable`.
+- **Binary version strings** (`scripts/version.sh`): a tag build reports the tag
+  (`v2.4.15`), a `develop` build reports `v<VERSION>-dev+<sha7>`, and other branch
+  builds report `v<VERSION>+<sha7>`. Before, CI stamped the branch name (`develop`,
+  `main`) into the binary.
 
 ### Security
 

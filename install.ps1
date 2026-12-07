@@ -170,9 +170,18 @@ if ($Channel -eq "dev" -and -not $SourceCommit) {
     Write-Host "[cardinal] Building develop at $ActualCommit (not pinned; pass -SourceCommit to pin)." -ForegroundColor Yellow
 }
 
-Write-Host "[cardinal] Building cardinal..."
+# Binary version, same rule as scripts/version.sh and install.sh:
+#   stable -> the release tag (v2.4.15)
+#   dev    -> v<VERSION>-dev+<short commit> for the develop branch
+if ($Channel -eq "dev") {
+    $BaseVersion = (Get-Content -Raw -LiteralPath "VERSION").Trim()
+    $BinVersion = "v$BaseVersion-dev+$($ActualCommit.Substring(0, 7))"
+} else {
+    $BinVersion = $Ref
+}
+Write-Host "[cardinal] Building cardinal $BinVersion..."
 $env:CGO_ENABLED = "0"
-go build -ldflags="-s -w" -o cardinal.exe .
+go build -ldflags="-s -w -buildid= -X cardinal/cmd.version=$BinVersion" -o cardinal.exe .
 if ($LASTEXITCODE -ne 0) {
     Fail "Build failed!"
 }
