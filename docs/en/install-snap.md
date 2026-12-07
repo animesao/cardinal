@@ -5,31 +5,9 @@
 
 # Installing cardinal via Snap
 
-## Install from GitHub Releases
+## Status
 
-Download the `.snap` package from GitHub Releases:
-
-```bash
-# Detect architecture
-ARCH=$(uname -m)
-case "$ARCH" in
-  x86_64)  SUFFIX="amd64" ;;
-  aarch64) SUFFIX="arm64" ;;
-  *)       echo "Unsupported: $ARCH"; exit 1 ;;
-esac
-
-# Get latest version
-TAG=$(curl -fsSL https://api.github.com/repos/animesao/cardinal/releases/latest | sed -n 's/.*"tag_name": "\([^"]*\)".*/\1/p')
-VERSION="${TAG#v}"
-
-# Download and install
-curl -fL -o "cardinal-${VERSION}-linux-${SUFFIX}.snap" \
-  "https://github.com/animesao/cardinal/releases/download/${TAG}/cardinal-${VERSION}-linux-${SUFFIX}.snap"
-sudo snap install --dangerous --classic "cardinal-${VERSION}-linux-${SUFFIX}.snap"
-rm "cardinal-${VERSION}-linux-${SUFFIX}.snap"
-```
-
-> **Note:** `--dangerous` is required because the snap is not from the Snap Store. `--classic` gives cardinal full system access (needed for namespace operations).
+Snap packages are **not** published to GitHub Releases or the Snap Store yet, so the download commands that used to be here fail. Build the snap from this repository until a store release exists.
 
 ## Build from Source
 

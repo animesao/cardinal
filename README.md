@@ -120,7 +120,9 @@ Linux with `unshare`, `nsenter`, `ip`, `iptables`, `mount`, `pgrep`, PID/Mount/N
 
 ### Release formats
 
-GitHub Releases provide native `.deb`, `.rpm`, `.pkg.tar.zst` and `.apk` packages for `amd64`, `arm64` and `armv6`, `.snap` packages for `amd64` and `arm64`, and self-contained AppImages for `amd64` and `arm64`. AppImage needs no package manager, but cardinal still requires the Linux kernel features listed above. True ARMv6 hosts should use the raw `cardinal-linux-armv6` binary or its `.tar.gz` archive, because the standard AppImage runtime does not support ARMv6.
+GitHub Releases provide native `.deb`, `.rpm`, `.pkg.tar.zst` and `.apk` packages, and static `.tar.gz` archives, for `amd64` and `arm64`. There is also an `amd64` AppImage. AppImage needs no package manager, but cardinal still requires the Linux kernel features listed above.
+
+Snap packages are not published yet. Build one from the repository with `snapcraft` as described in the [Snap guide](docs/en/install-snap.md). ARMv6 binaries are not part of the releases; cross-build them as described in [Build & Versioning](docs/build.md).
 
 On a Linux desktop, double-clicking the AppImage opens a terminal installer. It copies the embedded static binary to `/usr/local/bin/cardinal` and enables the systemd supervisor when available. The AppImage stays portable. You can run the installer explicitly:
 

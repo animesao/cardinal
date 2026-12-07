@@ -1,6 +1,6 @@
 name: cardinal
 base: core22
-version: 0.0.0
+adopt-info: cardinal
 summary: Lightweight container runtime
 description: |
   cardinal is a lightweight container runtime for Linux.
@@ -28,10 +28,14 @@ parts:
     build-packages:
       - curl
       - git
+    override-pull: |
+      craftctl default
+      # The snap version is the one in VERSION, the same value the release uses.
+      craftctl set version="$(tr -d '[:space:]' < "$CRAFT_PART_SRC/VERSION")"
     override-build: |
       # Download Go directly — always use the BUILD machine's arch (amd64)
       # Cross-compile via GOARCH for arm64 targets.
-      GO_VERSION="1.26.9"
+      GO_VERSION="1.26.11"
       HOST_ARCH=$(uname -m)
       case "$HOST_ARCH" in
         x86_64)  GO_HOST_ARCH="amd64" ;;
