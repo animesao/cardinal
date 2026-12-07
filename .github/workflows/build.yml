@@ -250,13 +250,15 @@ jobs:
       - name: Reproducible cross-compile
         env:
           ARCH: ${{ matrix.goarch }}
-          LD_FLAGS: "-s -w -buildid= -X cardinal/cmd.version=${{ github.ref_name }}"
         run: |
           mkdir -p dist
+          # tag -> vX.Y.Z; develop -> vX.Y.Z-dev+SHA; other branches -> vX.Y.Z+SHA
+          BIN_VERSION="$(sh scripts/version.sh "$GITHUB_REF")"
+          echo "binary version: ${BIN_VERSION}"
           GOOS=linux GOARCH=${ARCH} \
             CGO_ENABLED=0 \
             go build -trimpath \
-              -ldflags="${LD_FLAGS}" \
+              -ldflags="-s -w -buildid= -X cardinal/cmd.version=${BIN_VERSION}" \
               -o dist/cardinal-linux-${ARCH} .
           sha256sum dist/cardinal-linux-${ARCH} | tee dist/cardinal-linux-${ARCH}.sha256
 

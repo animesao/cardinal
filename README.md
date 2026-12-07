@@ -1036,7 +1036,7 @@ Notes:
 ## Changelog
 
 <!-- cardinal-release:start -->
-**v2.4.15** - Security remediation release for the 2.4.14 audit (token required for `cardinal serve`, plaintext `/cluster/*` refused, registry token realm and redirect checks, audit coverage for container and image operations) and Windows installer channels: `install.ps1 -Channel stable|dev` (`dev` builds the `develop` branch). Known limitation: `/proc/sys` and `/sys` read-only remounts are best-effort on the GitHub-hosted runner.
+**v2.4.15** - Security remediation release for the 2.4.14 audit (token required for `cardinal serve`, plaintext `/cluster/*` refused, registry token realm and redirect checks, audit coverage for container and image operations) and installer channels: `install.ps1 -Channel stable|dev` on Windows and `CARDINAL_CHANNEL=stable|dev` in `install.sh` on Linux (`dev` builds the `develop` branch from source). Binary versions show the branch: `v2.4.15-dev+<sha>` for develop. Known limitation: `/proc/sys` and `/sys` read-only remounts are best-effort on the GitHub-hosted runner.
 
 **v2.4.14** - Security hardening release. Added unprivileged `exec-helper` execution with `context.WithTimeout`, clean environment, and capability dropping for container healthchecks (`execHealthcheck`) and container copy commands (`CopyFromContainer`, `CopyToContainer`), preventing host root execution leaks and container escapes. Volume permission adjustment walks in `InitContainer` now skip symbolic links to guard against symlink path traversal attacks. Bumped Go language version to 1.26.10.
 

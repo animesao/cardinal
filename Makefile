@@ -3,7 +3,9 @@
 VERSION := $(shell cat VERSION 2>/dev/null || echo "dev")
 # Reproducible-build flags: strip paths and VCS info from the binary.
 GOFLAGS  := -trimpath
-LDFLAGS  := -s -w -buildid= -X cardinal/cmd.version=$(VERSION)
+# Binary version: tag name on tags, vX-dev+SHA on develop, vX+SHA elsewhere (see scripts/version.sh).
+BIN_VERSION := $(shell sh scripts/version.sh)
+LDFLAGS  := -s -w -buildid= -X cardinal/cmd.version=$(BIN_VERSION)
 
 build: build-amd64 build-arm64
 

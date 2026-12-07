@@ -10,6 +10,13 @@
 #
 # Hosted on GitHub. Usage:
 #   curl -fsSL https://raw.githubusercontent.com/animesao/cardinal/main/install.sh | sudo bash
+#   curl -fsSL .../install.sh | sudo CARDINAL_CHANNEL=dev bash
+#
+# Channels (CARDINAL_CHANNEL=stable|dev, asked interactively when unset):
+#   stable  latest signed release from main (default)
+#   dev     develop branch, built from source with a pinned Go toolchain.
+#           Not signed; updated more often; may contain unreleased changes.
+#           Optional CARDINAL_SOURCE_COMMIT=<40-hex> pins a develop commit.
 #
 # Everything (version detection, binaries, checksums) is downloaded
 # exclusively from the official GitHub repository.
@@ -212,46 +219,158 @@ resolve_latest_tag() {
 }
 
 # ============================================================
+# Channel selection
+# ============================================================
+choose_channel() {
+  if [[ -z "${CARDINAL_CHANNEL:-}" ]]; then
+    if { : </dev/tty; } 2>/dev/null; then
+      echo ""
+      echo "Update channel:"
+      echo "  1) stable - signed release from the main branch (recommended)"
+      echo "  2) dev    - develop branch built from source; updated more often, may be unstable"
+      local ans=""
+      read -r -p "Choose 1 or 2 [1]: " ans </dev/tty || ans=""
+      case "$ans" in
+        ""|1|stable) CARDINAL_CHANNEL="stable" ;;
+        2|dev)       CARDINAL_CHANNEL="dev" ;;
+        *)           err "Unknown choice: '$ans' (enter 1 or 2)" ;;
+      esac
+    else
+      CARDINAL_CHANNEL="stable"
+    fi
+  fi
+  case "$CARDINAL_CHANNEL" in
+    stable|dev) ;;
+    *) err "CARDINAL_CHANNEL must be 'stable' or 'dev' (got '${CARDINAL_CHANNEL}')" ;;
+  esac
+}
+
+# ============================================================
+# Dev channel: build the develop branch from source
+# ============================================================
+# Go toolchain used for the dev build. The archive checksums come from the
+# official go.dev download listing for this exact version.
+GO_TOOLCHAIN_VERSION="1.26.11"
+
+go_archive_sha256() {
+  case "$1" in
+    amd64) echo "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec" ;;
+    arm64) echo "6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e" ;;
+    *)     return 1 ;;
+  esac
+}
+
+dev_go_arch() {
+  case "$ARCH" in
+    amd64|arm64) echo "$ARCH" ;;
+    *) err "The dev channel supports amd64 and arm64 (this host: $(uname -m))." ;;
+  esac
+}
+
+# Use the system Go when it is new enough; otherwise install the pinned
+# toolchain under /opt/cardinal-go. Puts it first in PATH for this run.
+ensure_go() {
+  local have="" tgz sha
+  if command -v go >/dev/null 2>&1; then
+    have="$(go env GOVERSION 2>/dev/null | sed 's/^go//')"
+  fi
+  if [[ -n "$have" ]] && \
+     [[ "$(printf '%s\n%s\n' "$GO_TOOLCHAIN_VERSION" "$have" | sort -V | head -1)" == "$GO_TOOLCHAIN_VERSION" ]]; then
+    return 0
+  fi
+
+  sha="$(go_archive_sha256 "$GO_GOARCH")" || err "No pinned Go toolchain for ${GO_GOARCH}."
+  tgz="$TMP_DIR/go.tar.gz"
+  log "Installing Go ${GO_TOOLCHAIN_VERSION} for the dev build..."
+  download "https://go.dev/dl/go${GO_TOOLCHAIN_VERSION}.linux-${GO_GOARCH}.tar.gz" "$tgz" \
+    || err "Go download failed"
+  echo "${sha}  ${tgz}" | sha256sum -c --quiet - || err "Go archive checksum mismatch; refusing to install it"
+  rm -rf "$TMP_DIR/go"
+  tar -xzf "$tgz" -C "$TMP_DIR"
+  rm -rf /opt/cardinal-go
+  mv "$TMP_DIR/go" /opt/cardinal-go
+  export PATH="/opt/cardinal-go/bin:$PATH"
+  log "Go: $(go version)"
+}
+
+build_dev_cardinal() {
+  local src="$TMP_DIR/src" commit ver
+  GO_GOARCH="$(dev_go_arch)"
+
+  log "Cloning the develop branch..."
+  git clone --quiet --depth 1 --branch develop "https://github.com/${REPO}.git" "$src" \
+    || err "git clone of the develop branch failed"
+  commit="$(git -C "$src" rev-parse HEAD)"
+  if [[ -n "${CARDINAL_SOURCE_COMMIT:-}" ]]; then
+    [[ "$commit" == "$CARDINAL_SOURCE_COMMIT" ]] \
+      || err "Source commit mismatch: expected ${CARDINAL_SOURCE_COMMIT}, got ${commit}"
+  else
+    warn "develop is not pinned; building ${commit:0:12}. Set CARDINAL_SOURCE_COMMIT=<40-hex> to pin."
+  fi
+  # Same rule as scripts/version.sh: vVERSION-dev+SHA7 for develop.
+  ver="v$(tr -d '[:space:]' < "$src/VERSION")-dev+${commit:0:7}"
+
+  ensure_go
+  log "Building cardinal ${ver} (${GO_GOARCH})..."
+  (
+    cd "$src"
+    CGO_ENABLED=0 GOOS=linux GOARCH="$GO_GOARCH" GOTOOLCHAIN=local \
+      go build -trimpath -ldflags "-s -w -buildid= -X cardinal/cmd.version=${ver}" -o "$TMP_DIR/cardinal" .
+  ) || err "cardinal build failed"
+  install -m 0755 "$TMP_DIR/cardinal" "$CARDINAL_BIN"
+}
+
+install_release_cardinal() {
+  local archive_name
+  LATEST_TAG="$(resolve_latest_tag "$REPO" || true)"
+  if [[ -z "$LATEST_TAG" ]]; then
+    err "Не удалось определить последнюю версию cardinal.
+Проверьте доступ к GitHub или укажите версию вручную:
+  CARDINAL_VERSION=v2.1.0 sudo -E bash install.sh"
+  fi
+  log "Latest release: ${LATEST_TAG}"
+
+  TMP_ARCHIVE="$TMP_DIR/cardinal-archive.tar.gz"
+  TMP_SUMS="$TMP_DIR/cardinal-checksums.txt"
+  archive_name="cardinal_${LATEST_TAG#v}_linux_${ARCH}.tar.gz"
+
+  log "Downloading cardinal ${LATEST_TAG} (${ARCH})..."
+  download "https://github.com/${REPO}/releases/download/${LATEST_TAG}/${archive_name}" "$TMP_ARCHIVE" \
+    || err "Download failed: ${archive_name}"
+
+  # Authenticity is mandatory: the manifest's keyless signature is checked
+  # before any archive digest is trusted. Install cosign from a trusted source
+  # (for example the pinned sigstore/cosign-installer action) before running.
+  verify_release_artifact "$TMP_ARCHIVE" "https://github.com/${REPO}/releases/download/${LATEST_TAG}" "$LATEST_TAG"
+
+  # Extract (archive contains binary named 'cardinal')
+  tar -xzf "$TMP_ARCHIVE" -C "$TMP_DIR" cardinal
+  install -m 0755 "$TMP_DIR/cardinal" "$CARDINAL_BIN"
+}
+
+# ============================================================
 # PART 1: cardinal binary
 # ============================================================
 log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 log "  Installing cardinal (container runtime)"
 log "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-LATEST_TAG="$(resolve_latest_tag "$REPO" || true)"
-
-if [[ -z "$LATEST_TAG" ]]; then
-  err "Не удалось определить последнюю версию cardinal.
-Проверьте доступ к GitHub или укажите версию вручную:
-  CARDINAL_VERSION=v2.1.0 sudo -E bash install.sh"
-fi
-
-log "Latest release: ${LATEST_TAG}"
+choose_channel
+log "Channel: ${CARDINAL_CHANNEL}"
 
 TMP_DIR="$(mktemp -d -t cardinal-install.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
-TMP_ARCHIVE="$TMP_DIR/cardinal-archive.tar.gz"
-TMP_SUMS="$TMP_DIR/cardinal-checksums.txt"
 
-VERSION="${LATEST_TAG#v}"
-ARCHIVE_NAME="cardinal_${VERSION}_linux_${ARCH}.tar.gz"
-
-log "Downloading cardinal ${LATEST_TAG} (${ARCH})..."
-download "https://github.com/${REPO}/releases/download/${LATEST_TAG}/${ARCHIVE_NAME}" "$TMP_ARCHIVE" \
-  || err "Download failed: ${ARCHIVE_NAME}"
-
-# Authenticity is mandatory: the manifest's keyless signature is checked
-# before any archive digest is trusted. Install cosign from a trusted source
-# (for example the pinned sigstore/cosign-installer action) before running.
-verify_release_artifact "$TMP_ARCHIVE" "https://github.com/${REPO}/releases/download/${LATEST_TAG}" "$LATEST_TAG"
-
-# Extract (archive contains binary named 'cardinal')
-tar -xzf "$TMP_ARCHIVE" -C "$TMP_DIR" cardinal
-install -m 0755 "$TMP_DIR/cardinal" "$CARDINAL_BIN"
+if [[ "$CARDINAL_CHANNEL" == "dev" ]]; then
+  warn "dev channel: building the develop branch from source. It is not covered by a release signature and may contain unreleased changes."
+  build_dev_cardinal
+else
+  install_release_cardinal
+fi
 
 # Verify; never silently substitute a moving source branch for a release.
 if ! "$CARDINAL_BIN" --version >/dev/null 2>&1; then
-  err "Binary failed to run. Use a compatible release or an explicit source build pinned by commit."
+  err "Binary failed to run. Use a compatible release, or use the dev channel with a pinned CARDINAL_SOURCE_COMMIT."
 fi
 
 log "cardinal installed: $("$CARDINAL_BIN" --version 2>/dev/null || echo 'ok')"
