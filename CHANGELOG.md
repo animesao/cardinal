@@ -5,6 +5,47 @@
 
 ## Unreleased
 
+## 2.4.15 (2026-12-07)
+
+### Added
+
+- **Installer channels** for Windows (`install.ps1 -Channel stable|dev`) and Linux
+  (`install.sh`, `CARDINAL_CHANNEL=stable|dev`). `stable` (default) installs the
+  latest signed release from `main`. `dev` builds the `develop` branch from source
+  with a pinned Go toolchain (`install.sh` checks its archive SHA-256). `dev` is
+  updated more often and may contain unreleased changes; it is not signed.
+  `CARDINAL_SOURCE_COMMIT` / `-SourceCommit` pins a develop commit. Without a choice,
+  an interactive console is asked; non-interactive runs use `stable`.
+- **Binary version strings** (`scripts/version.sh`): a tag build reports the tag
+  (`v2.4.15`), a `develop` build reports `v<VERSION>-dev+<sha7>`, and other branch
+  builds report `v<VERSION>+<sha7>`. Before, CI stamped the branch name (`develop`,
+  `main`) into the binary.
+
+### Security
+
+- **Registry token realm**: the realm of a registry auth challenge is checked by
+  `validateTokenRealm` against the token hosts cardinal trusts (Docker Hub's
+  `auth.docker.io` included). The user-facing registry allowlist no longer applies
+  to the realm, which had made every Docker Hub pull fail in strict mode.
+- **Registry redirects**: redirects from a registry are allowed to the registry CDN.
+  Unsafe targets are still refused (`validateRedirectURL`: scheme, port, internal IPs).
+- **Cluster API**: `/cluster/*` refuses plaintext HTTP with 403 (HIGH-07).
+- **API token**: `cardinal serve` refuses to start without a token, including on loopback.
+- **Audit**: container create and restart and image pull and remove record success and failure.
+- **Network**: removed the global default-deny segmentation path in
+  `internal/network/segmentation.go`. Per-container network policies are unchanged.
+- **Toolchain**: built with Go 1.26.11 (`go.mod`, CI, installers, docs). Go 1.26.10
+  lacks the `net/http` and `go` command fixes that `govulncheck` reports.
+- **Known limitation**: on the GitHub-hosted E2E runner the read-only remount of
+  `/proc/sys` and `/sys` is refused by the host. Since this release, the remount is
+  best-effort: the container still starts and a warning names the path. The cause is
+  not yet known.
+
+### Fixed
+
+- `cardinal backup verify` exits 1 when verification fails.
+- Dead helpers removed from the scheduler, FaaS, DNS, and exec paths.
+
 ## 2.4.14 (2026-11-08)
 
 ### Security
@@ -843,7 +884,7 @@
 - Accept canonical and compatibility JSON field names for startup scripts.
 
 <!-- cardinal-current-release:start -->
-> Current release: **v2.4.14**. Detailed release notes below are maintained manually.
+> Current release: **v2.4.15**. Detailed release notes below are maintained manually.
 <!-- cardinal-current-release:end -->
 
 ## 1.25.3 (2026-08-17)

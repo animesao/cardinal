@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.14`
-**Project release:** `v2.4.14`
+**Documentation version:** `2.4.15`
+**Project release:** `v2.4.15`
 <!-- cardinal-version:end -->
 
 # Команды и использование
@@ -736,7 +736,9 @@ cardinal run -d --sysctl net.ipv4.ip_forward=1 nginx
 > с предупреждением. Передача `--seccomp-profile` завершается явной ошибкой,
 > потому что пользовательские профили пока не реализованы. Ограничение сисколлов:
 > встроенный seccomp deny-list, всегда включённый `no_new_privs`, дроп capabilities
-> и read-only `/proc/sys` и `/sys`.
+> и best-effort read-only remount `/proc/sys` и `/sys`. Если хост отклоняет
+> remount, контейнер всё равно стартует, а предупреждение называет незащищённый
+> путь.
 
 ### Профиль AppArmor
 

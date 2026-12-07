@@ -93,7 +93,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.11"
           cache: true
 
       - name: golangci-lint
@@ -162,14 +162,14 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.11"
           cache: true
 
       # We split `./...` into per-package invocations so a failing
       # package surfaces its name in the GH Actions UI rather than
       # being buried inside a single composite log block. CGO is
       # explicitly enabled because `-race` requires it; the default
-      # for actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 + go-version "1.26.10" is otherwise
+      # for actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 + go-version "1.26.11" is otherwise
       # CGO_ENABLED=1 on linux/amd64 runners, but we set it here to
       # defend against any future runner image change.
       - name: go test -race (per package, cgo enabled)
@@ -244,19 +244,21 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: "1.26.10"
+          go-version: "1.26.11"
           cache: true
 
       - name: Reproducible cross-compile
         env:
           ARCH: ${{ matrix.goarch }}
-          LD_FLAGS: "-s -w -buildid= -X cardinal/cmd.version=${{ github.ref_name }}"
         run: |
           mkdir -p dist
+          # tag -> vX.Y.Z; develop -> vX.Y.Z-dev+SHA; other branches -> vX.Y.Z+SHA
+          BIN_VERSION="$(sh scripts/version.sh "$GITHUB_REF")"
+          echo "binary version: ${BIN_VERSION}"
           GOOS=linux GOARCH=${ARCH} \
             CGO_ENABLED=0 \
             go build -trimpath \
-              -ldflags="${LD_FLAGS}" \
+              -ldflags="-s -w -buildid= -X cardinal/cmd.version=${BIN_VERSION}" \
               -o dist/cardinal-linux-${ARCH} .
           sha256sum dist/cardinal-linux-${ARCH} | tee dist/cardinal-linux-${ARCH}.sha256
 
@@ -326,7 +328,7 @@ jobs:
       # cosign signatures alongside, not just goreleaser's outputs).
       # Use the official `goreleaser-action`. It downloads a
       # precompiled goreleaser binary (~60 MiB) instead of going
-      # through `go install`, which on Go 1.26.10 fetches an
+      # through `go install`, which on Go 1.26.11 fetches an
       # enormous transitive dependency tree (AWS, Azure, GCP,
       # gitea, gitlab, sigstore, OCI/, snap/, brew/, etc. — the
       # latest log showed 250+ downloads before the step could

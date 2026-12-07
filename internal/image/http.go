@@ -69,12 +69,24 @@ func newRegistryHTTPClient() *http.Client {
 			if len(via) >= maxRegistryRedirects {
 				return fmt.Errorf("registry redirect limit exceeded")
 			}
-			return validateRegistryURL(req.URL)
+			return validateRedirectURL(req.URL)
 		},
 	}
 }
 
-func validateRegistryURL(u *url.URL) error {
+// validateRedirectURL checks a redirect target. Registries legitimately redirect
+// blob downloads to their CDN or object-storage host (Docker Hub does this), so
+// the allowlist applies to the host the user asked for, not to these hosts.
+// Scheme, port and internal-address checks still apply. Go's HTTP client strips
+// Authorization headers when a redirect leaves the original domain.
+func validateRedirectURL(u *url.URL) error {
+	if err := validateTransportURL(u); err != nil {
+		return err
+	}
+	return checkRegistryHostNotInternal(u.Host)
+}
+
+func validateTransportURL(u *url.URL) error {
 	if u == nil || u.Hostname() == "" {
 		return fmt.Errorf("registry URL has no host")
 	}
@@ -92,10 +104,7 @@ func validateRegistryURL(u *url.URL) error {
 	if u.Scheme == "http" && u.Port() == "443" {
 		return fmt.Errorf("registry URL mixes HTTP with port 443")
 	}
-	if !IsRegistryAllowed(u.Hostname()) {
-		return fmt.Errorf("registry %q is not in the allowlist", u.Hostname())
-	}
-	return checkRegistryHostNotInternal(u.Host)
+	return nil
 }
 
 func readRegistryBody(resp *http.Response, limit int64) ([]byte, error) {
@@ -118,14 +127,4 @@ func readRegistryBody(resp *http.Response, limit int64) ([]byte, error) {
 func readRegistryError(resp *http.Response) string {
 	data, _ := readRegistryBody(resp, maxRegistryErrorBody)
 	return strings.TrimSpace(string(data))
-}
-
-func registryScheme() string {
-	if IsInsecureRegistryAllowed() {
-		// Insecure mode is an explicit operator downgrade. HTTPS remains the
-		// default; callers that need a local HTTP registry can use the legacy
-		// http path only when this flag is set.
-		return "https"
-	}
-	return "https"
 }

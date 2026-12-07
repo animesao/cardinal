@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.14`
-**Project release:** `v2.4.14`
+**Documentation version:** `2.4.15`
+**Project release:** `v2.4.15`
 <!-- cardinal-version:end -->
 
 # Build and release
@@ -12,10 +12,10 @@ commands so a future maintainer can re-run them.
 ## Toolchain
 
 - `go.mod` declares `go 1.26.0`.
-- `go.mod`/CI pin toolchain `1.26.10`. The comment in `go.mod` explains why:
-  1.26.10 is the first release with the `crypto/x509` fix for GO-2026-6809, and
-  1.26.9 carried the `net/http`, `net/textproto`, and `crypto/tls` fixes for
-  GO-2026-6603/6605/6607/6608/6610/6611/6612/6613/6617.
+- `go.mod`/CI pin toolchain `1.26.11`. Go 1.26.11 is the first release with the
+  `net/http` and `go` command security fixes that `govulncheck` reports for
+  1.26.10 (Go release notes, 2026-11-10). Earlier pins carried the
+  `crypto/x509` fix (1.26.10) and the `net/http` fixes of 1.26.9.
 - `VERSION` is the release source of truth. Current value: `2.4.11`.
 - The module is `cardinal`; the entry point is `main.go` → `cmd.Execute()`.
 - Runtime packages are Linux-only (`//go:build linux`). Windows and macOS
@@ -199,6 +199,26 @@ namespaces, overlayfs, cgroups, or networking.
 `bash` available. `make docs` and `make docs-check` call `sh` and do work on
 this host. `sh` was used for `scripts/sync-docs-version.sh --check` and
 `scripts/audit.sh`.
+
+## Binary version strings
+
+`scripts/version.sh` decides what `cardinal --version` prints. `VERSION` is the
+single source; the branch changes only the label:
+
+| Build | Example |
+|---|---|
+| tag `vX.Y.Z` | `v2.4.15` |
+| `develop` | `v2.4.15-dev+a1b2c3d` |
+| other branch | `v2.4.15+a1b2c3d` |
+
+Makefile, `build.yml` and `build-deb.sh` call the script. `install.sh` and
+`install.ps1` apply the same rule when they build `develop` themselves.
+
+`VERSION` must stay equal on `main` and `develop` between releases, so that
+develop → main merges do not conflict on it. After a release lands on `main`,
+bump `VERSION` on `develop` to the next version in a normal commit. From then on
+the two branches report different base versions, and `develop` builds report
+`vNEXT-dev+SHA`.
 
 ## Before tagging a release
 

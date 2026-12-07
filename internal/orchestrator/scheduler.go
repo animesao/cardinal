@@ -414,7 +414,3 @@ func saveReplica(serviceName, replicaID, containerID, nodeID string) {
 		log.Error("[scheduler] save replica state: %v", err)
 	}
 }
-
-var httpClient = &http.Client{
-	Timeout: 30 * time.Second,
-}

@@ -245,12 +245,6 @@ func gcFunctions(ctx context.Context) {
 	}
 }
 
-func scaleUpFunction(ctx context.Context, fn *Function, count int) error {
-	fnLock.Lock()
-	defer fnLock.Unlock()
-	return scaleUpFunctionLocked(ctx, fn, count)
-}
-
 func scaleUpFunctionLocked(ctx context.Context, fn *Function, count int) error {
 	if err := ctx.Err(); err != nil {
 		ScaleUpErrors.WithLabelValues(fn.Name, "function").Inc()

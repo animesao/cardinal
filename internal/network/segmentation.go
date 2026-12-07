@@ -249,13 +249,7 @@ func GetContainerFirewallRules(containerID string) ([]string, error) {
 	return rules, nil
 }
 
-// flushChain flushes all rules from a chain.
-func flushChain(name string) error {
-	return exec.Command("iptables", "-F", name).Run()
-}
-
-// applyRule applies a single network rule.
-var policyNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,27}$`)
+// policyProtocols lists the protocols a network rule may name.
 var policyProtocols = map[string]bool{"tcp": true, "udp": true, "sctp": true, "dccp": true, "icmp": true, "all": true}
 
 func validateRuleAddress(value, field string) error {

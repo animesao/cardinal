@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.14`
-**Project release:** `v2.4.14`
+**Documentation version:** `2.4.15`
+**Project release:** `v2.4.15`
 <!-- cardinal-version:end -->
 
 <p align="center">
@@ -22,7 +22,7 @@ Run `cardinal` as a dedicated non-root account where possible. Running a contain
 - **Dangerous-capability gate**: `SYS_ADMIN|SYS_MODULE|SYS_RAWIO|SYS_PTRACE|SYS_BOOT|NET_ADMIN|NET_RAW|BPF|PERFMON|WAKE_ALARM` (and `ALL`) are refused unless acknowledged — CLI via `--allow-dangerous-caps`, API via `AllowDangerousCaps: true` in `HostConfig`. The check lives in the runtime layer, so the CLI and the API enforce the same policy. Docker's `Privileged: true` is refused outright by the API — request explicit caps instead.
 - **Root-user gate**: `--user 0|root|0:N` (CLI `--allow-root`, API `AllowRoot: true`) is required for explicit root users. Note the default (no `--user`) also runs as uid 0 — there is no user namespace yet — so the gate catches explicit requests, not the default.
 - **Seccomp/AppArmor status**: the default seccomp deny-list is applied to every container before `execve` (`CARDINAL_SECCOMP=0` disables it, with a warning). Custom `--seccomp-profile` and `--apparmor-profile` values are refused at start rather than ignored; AppArmor profiles are not loaded or applied.
-- **Device restrictions**: container `/dev` is pruned to pseudo-devices (`null`, `zero`, `full`, `random`, `urandom`, `tty`, `console`, `ptmx`, `pts`, `shm`, stdio links); `/dev/shm` is mounted with `noexec,nosuid,nodev` and a 64MB size limit; `/dev/mqueue` is mounted with `noexec,nosuid,nodev`; `/proc/sys` and `/sys` are bind-mounted read-only.
+- **Device restrictions**: container `/dev` is pruned to pseudo-devices (`null`, `zero`, `full`, `random`, `urandom`, `tty`, `console`, `ptmx`, `pts`, `shm`, stdio links); `/dev/shm` is mounted with `noexec,nosuid,nodev` and a 64MB size limit; `/dev/mqueue` is mounted with `noexec,nosuid,nodev`; `/proc/sys` and `/sys` are bind-mounted read-only on a best-effort basis: if the host refuses the bind mount, the container starts and a warning names the unprotected path (`/dev/shm` and `/dev/mqueue` failures abort the start).
 - **Network segmentation** (`--isolated`) blocks inter-container traffic via iptables, preventing lateral movement between containers. Egress to `127.0.0.0/8` and `169.254.0.0/16` (host loopback, cloud metadata) is dropped from the bridge by default; `route_localnet` stays off unless `CARDINAL_ROUTE_LOCALNET=1` is set.
 - **Audit logging** records container lifecycle events (start, stop, exec, backup, etc.) with timestamps, user info, and success/failure status. Enable with `--audit-log`. Operations that escalate privileges (`--allow-dangerous-caps`) are automatically flagged in the audit log.
 - Bind mounts and container targets are validated against traversal, protected host paths, and symlink escapes. Use named volumes or a dedicated `/data/...` directory for application data. Mounts into `~/.ssh`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.gnupg`, `~/.netrc`, `/var/run/docker.sock`, `/var/run/podman`, or `/var/run/containerd` are blocked by `IsProtectedHostPath()`; whitelist extra paths via `CARDINAL_ALLOWED_HOST_PATHS=/path1:/path2`.
