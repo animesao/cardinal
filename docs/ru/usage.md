@@ -736,7 +736,9 @@ cardinal run -d --sysctl net.ipv4.ip_forward=1 nginx
 > с предупреждением. Передача `--seccomp-profile` завершается явной ошибкой,
 > потому что пользовательские профили пока не реализованы. Ограничение сисколлов:
 > встроенный seccomp deny-list, всегда включённый `no_new_privs`, дроп capabilities
-> и read-only `/proc/sys` и `/sys`.
+> и best-effort read-only remount `/proc/sys` и `/sys`. Если хост отклоняет
+> remount, контейнер всё равно стартует, а предупреждение называет незащищённый
+> путь.
 
 ### Профиль AppArmor
 

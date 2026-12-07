@@ -707,7 +707,9 @@ cardinal run -d --sysctl net.ipv4.ip_forward=1 nginx
 > warning. Passing `--seccomp-profile` fails closed with an explicit error
 > because custom profiles are not implemented yet. Syscall confinement is
 > therefore the default seccomp deny-list, `no_new_privs` (always on),
-> capability drops, and read-only `/proc/sys` and `/sys`.
+> capability drops, and a best-effort read-only remount of `/proc/sys` and
+> `/sys`. If the remount is refused by the host, the container still starts
+> and a warning names the path that is not protected.
 
 ### AppArmor Profile
 

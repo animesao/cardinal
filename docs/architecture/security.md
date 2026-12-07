@@ -140,7 +140,7 @@ mountable by any container the operator can start.
 3. mount `proc`, `devtmpfs`, `sysfs`, `devpts`;
 4. `PruneDevtmpfs` to a pseudo-device allowlist;
 5. reject sysctls outside the `net.*` namespace-scoped allowlist;
-6. remount `/proc/sys` and `/sys` read-only;
+6. remount `/proc/sys` and `/sys` read-only (best-effort: a refused mount logs a warning and the start continues);
 7. `ApplyDeviceRestrictions` (`/dev/shm` 64 MiB `noexec,nosuid,nodev`,
    `/dev/mqueue` `noexec,nosuid,nodev`);
 8. apply capabilities, switch user, set `no_new_privs`;

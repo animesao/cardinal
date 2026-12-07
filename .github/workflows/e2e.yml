@@ -140,8 +140,15 @@ jobs:
           # state.EnsureDirs() — called from image.Pull and from
           # c.Start() — handles directory creation.
 
-          if ! sudo -E ./cardinal-e2e run --rm --network none alpine:latest \
+          if sudo -E ./cardinal-e2e run --rm --network none alpine:latest \
                 echo CARDINAL_E2E_OK >"$log" 2>&1; then
+            # Surface start-time warnings (for example a skipped /proc/sys
+            # remount) through the checks API, which is readable without the job log.
+            warn_msg=$(grep -E 'not applied|WARN' "$log" 2>/dev/null | head -3 | tr '\n' ' ' | cut -c1-900 || true)
+            if [ -n "$warn_msg" ]; then
+              echo "::notice::cardinal run warnings: ${warn_msg}"
+            fi
+          else
             # The annotation carries the tail of the captured output, so the
             # failure reason is visible through the checks API, not only in
             # the job log.
