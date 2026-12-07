@@ -43,7 +43,10 @@ func Backup(args []string) {
 	case "status":
 		backupStatus(args[1:])
 	case "verify":
-		backupVerify(args[1:])
+		if err := backupVerify(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			exitFunc(1)
+		}
 	case "remove", "rm", "delete":
 		backupRemove(args[1:])
 	case "generate-key":

@@ -187,14 +187,6 @@ func decodeDNSLabels(data []byte, offset int) ([]string, int, bool) {
 	}
 }
 
-func parseDNSName(data []byte) string {
-	labels, _, ok := decodeDNSLabels(data, 0)
-	if !ok {
-		return ""
-	}
-	return strings.Join(labels, ".")
-}
-
 func extractServiceName(qname string) string {
 	parts := strings.Split(strings.TrimSuffix(qname, "."), ".")
 	if len(parts) == 4 && parts[1] == "svc" && parts[2] == "cluster" && parts[3] == "local" {
@@ -206,11 +198,6 @@ func extractServiceName(qname string) string {
 		return parts[0]
 	}
 	return ""
-}
-
-// buildDNSResponse is retained for callers constructing A responses.
-func buildDNSResponse(query []byte, qname string, addresses []string) []byte {
-	return buildDNSResponseForType(query, qname, addresses, 1)
 }
 
 func buildDNSResponseForType(query []byte, qname string, addresses []string, qtype int) []byte {

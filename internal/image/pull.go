@@ -91,18 +91,9 @@ func registryChallengeTokenCredentials(ctx context.Context, host, repo, scope, u
 	if scope == "" {
 		scope = pullScope(challengeScope, repo)
 	}
-	realmURL, err := url.Parse(realm)
-	if err != nil || realmURL.Scheme != "https" || realmURL.Hostname() == "" {
-		return "", fmt.Errorf("registry %s returned an invalid token realm %q", host, realm)
-	}
-	if realmURL.Port() != "" && realmURL.Port() != "443" {
-		return "", fmt.Errorf("registry %s returned a token realm on a non-standard port", host)
-	}
-	if !allowedTokenHost(host, realmURL.Hostname()) {
-		return "", fmt.Errorf("registry %s redirected auth to foreign realm host %q", host, realmURL.Hostname())
-	}
-	if !IsRegistryAllowed(realmURL.Hostname()) {
-		return "", fmt.Errorf("token realm host %q is not in the allowlist", realmURL.Hostname())
+	realmURL, err := validateTokenRealm(host, realm)
+	if err != nil {
+		return "", err
 	}
 	if err := checkRegistryHostNotInternal(realmURL.Host); err != nil {
 		return "", err
@@ -160,6 +151,28 @@ var allowedTokenHosts = map[string][]string{
 	"registry-1.docker.io": {"auth.docker.io", "registry-1.docker.io", "registry.docker.io"},
 	"registry.docker.io":   {"auth.docker.io", "registry-1.docker.io", "registry.docker.io"},
 	"docker.io":            {"auth.docker.io", "registry-1.docker.io", "registry.docker.io"},
+}
+
+// validateTokenRealm checks the token realm advertised by a registry
+// challenge. The realm must be https on the standard port and must belong to
+// the registry itself or to one of its known auth hosts (see allowedTokenHosts).
+//
+// The realm host is deliberately not checked against the user-facing registry
+// allowlist: that list names registries (for example docker.io), while the
+// auth host of such a registry (auth.docker.io) is an implementation detail.
+// Requiring it there rejected every Docker Hub pull under strict mode.
+func validateTokenRealm(registryHost, realm string) (*url.URL, error) {
+	realmURL, err := url.Parse(realm)
+	if err != nil || realmURL.Scheme != "https" || realmURL.Hostname() == "" {
+		return nil, fmt.Errorf("registry %s returned an invalid token realm %q", registryHost, realm)
+	}
+	if realmURL.Port() != "" && realmURL.Port() != "443" {
+		return nil, fmt.Errorf("registry %s returned a token realm on a non-standard port", registryHost)
+	}
+	if !allowedTokenHost(registryHost, realmURL.Hostname()) {
+		return nil, fmt.Errorf("registry %s redirected auth to foreign realm host %q", registryHost, realmURL.Hostname())
+	}
+	return realmURL, nil
 }
 
 // allowedTokenHost reports whether realmHost may receive credentials meant

@@ -4,7 +4,6 @@ package container
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -110,11 +109,4 @@ func (c *Container) newContainerExecCommand(ctx context.Context, command []strin
 	}
 	cmd.ExtraFiles = []*os.File{profile}
 	return cmd, cleanup, nil
-}
-
-func validateContainerCommand(command []string) error {
-	if len(command) == 0 {
-		return fmt.Errorf("empty container command")
-	}
-	return nil
 }

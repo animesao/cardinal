@@ -119,13 +119,3 @@ func readRegistryError(resp *http.Response) string {
 	data, _ := readRegistryBody(resp, maxRegistryErrorBody)
 	return strings.TrimSpace(string(data))
 }
-
-func registryScheme() string {
-	if IsInsecureRegistryAllowed() {
-		// Insecure mode is an explicit operator downgrade. HTTPS remains the
-		// default; callers that need a local HTTP registry can use the legacy
-		// http path only when this flag is set.
-		return "https"
-	}
-	return "https"
-}
