@@ -223,7 +223,12 @@ func validateBindSource(source string) (string, error) {
 }
 
 // CreateVolume creates a new named volume
-func CreateVolume(name, driver string, labels map[string]string, opts map[string]string) (*Volume, error) {
+func CreateVolume(name, driver string, labels map[string]string, opts map[string]string) (vol *Volume, err error) {
+	defer func() { logVolumeEvent("create", name, err) }()
+	return createVolume(name, driver, labels, opts)
+}
+
+func createVolume(name, driver string, labels map[string]string, opts map[string]string) (*Volume, error) {
 	if err := validateVolumeName(name); err != nil {
 		return nil, err
 	}
@@ -277,7 +282,12 @@ func ListVolumes() ([]*Volume, error) {
 }
 
 // RemoveVolume removes a named volume
-func RemoveVolume(name string) error {
+func RemoveVolume(name string) (err error) {
+	defer func() { logVolumeEvent("remove", name, err) }()
+	return removeVolume(name)
+}
+
+func removeVolume(name string) error {
 	if err := validateVolumeName(name); err != nil {
 		return err
 	}

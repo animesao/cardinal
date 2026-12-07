@@ -70,6 +70,11 @@ func clusterInit(args []string) {
 	apiPort := fs.Int("api-port", 2375, "API server port (for remote replica requests)")
 	startAPI := fs.Bool("serve", false, "Start API server after init")
 	token := fs.String("token", "", "API authentication token (or CARDINAL_TOKEN env)")
+	tlsCert := fs.String("tls-cert", "", "Cluster node certificate (PEM)")
+	tlsKey := fs.String("tls-key", "", "Cluster node private key (PEM)")
+	tlsCA := fs.String("tls-ca", "", "Cluster membership CA (PEM)")
+	var trusted stringSlice
+	fs.Var(&trusted, "trusted-peer", "Trusted peer IP/CIDR/DNS name (repeatable)")
 	mustParse(fs, args, "cluster")
 	if *token == "" {
 		*token = os.Getenv("CARDINAL_TOKEN")
@@ -77,6 +82,16 @@ func clusterInit(args []string) {
 	api.SetAuthToken(*token)
 	api.SetServerVersion(version)
 	orchestrator.SetAPIToken(*token)
+	if *tlsCert != "" || *tlsKey != "" || *tlsCA != "" {
+		if err := orchestrator.ConfigureClusterTLS(orchestrator.ClusterTLSConfig{CertFile: *tlsCert, KeyFile: *tlsKey, CAFile: *tlsCA}); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			exitFunc(1)
+		}
+	}
+	if err := orchestrator.ConfigureClusterTrustedPeers(trusted); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitFunc(1)
+	}
 
 	if err := orchestrator.InitCluster(*name, *bind, *port); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -92,9 +107,15 @@ func clusterInit(args []string) {
 	}
 
 	if *startAPI {
+		// Cluster RPC is never served in plaintext: --serve requires the
+		// mutual-TLS identity configured above.
+		if *tlsCert == "" || *tlsKey == "" || *tlsCA == "" {
+			fmt.Fprintln(os.Stderr, "Error: cluster init --serve requires --tls-cert, --tls-key and --tls-ca")
+			exitFunc(1)
+		}
 		fmt.Printf("Starting API server on %s:%d...\n", *bind, *apiPort)
 		go func() {
-			if err := api.StartServer(*apiPort, *bind); err != nil {
+			if err := api.StartServerWithMutualTLS(*apiPort, *bind, *tlsCert, *tlsKey, *tlsCA); err != nil {
 				fmt.Fprintf(os.Stderr, "API server error: %v\n", err)
 			}
 		}()
@@ -118,6 +139,11 @@ func clusterJoin(args []string) {
 	fs.IntVar(&port, "port", 2375, "API port")
 	fs.BoolVar(&startAPI, "serve", false, "Start API server after join")
 	fs.StringVar(&token, "token", "", "API authentication token (or CARDINAL_TOKEN env)")
+	tlsCert := fs.String("tls-cert", "", "Cluster node certificate (PEM)")
+	tlsKey := fs.String("tls-key", "", "Cluster node private key (PEM)")
+	tlsCA := fs.String("tls-ca", "", "Cluster membership CA (PEM)")
+	var trusted stringSlice
+	fs.Var(&trusted, "trusted-peer", "Trusted peer IP/CIDR/DNS name (repeatable)")
 	mustParse(fs, args[1:], "cluster join")
 	if token == "" {
 		token = os.Getenv("CARDINAL_TOKEN")
@@ -125,7 +151,19 @@ func clusterJoin(args []string) {
 	api.SetAuthToken(token)
 	api.SetServerVersion(version)
 	orchestrator.SetAPIToken(token)
+	if err := orchestrator.ConfigureClusterTLS(orchestrator.ClusterTLSConfig{CertFile: *tlsCert, KeyFile: *tlsKey, CAFile: *tlsCA}); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitFunc(1)
+	}
+	if err := orchestrator.ConfigureClusterTrustedPeers(trusted); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitFunc(1)
+	}
 
+	if startAPI && (*tlsCert == "" || *tlsKey == "" || *tlsCA == "") {
+		fmt.Fprintln(os.Stderr, "Error: cluster join --serve requires --tls-cert, --tls-key and --tls-ca")
+		exitFunc(1)
+	}
 	if err := orchestrator.JoinCluster(peerAddr, bind, port); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)
@@ -135,7 +173,7 @@ func clusterJoin(args []string) {
 	if startAPI {
 		fmt.Printf("Starting API server on %s:%d...\n", bind, port)
 		go func() {
-			if err := api.StartServer(port, bind); err != nil {
+			if err := api.StartServerWithMutualTLS(port, bind, *tlsCert, *tlsKey, *tlsCA); err != nil {
 				fmt.Fprintf(os.Stderr, "API server error: %v\n", err)
 			}
 		}()
@@ -372,6 +410,11 @@ func clusterServe(args []string) {
 	port := fs.Int("p", 2375, "API port")
 	host := fs.String("H", "127.0.0.1", "API host (external addresses require --token or CARDINAL_TOKEN)")
 	token := fs.String("token", "", "API authentication token (or CARDINAL_TOKEN env)")
+	tlsCert := fs.String("tls-cert", "", "Cluster node certificate (PEM)")
+	tlsKey := fs.String("tls-key", "", "Cluster node private key (PEM)")
+	tlsCA := fs.String("tls-ca", "", "Cluster membership CA (PEM)")
+	var trusted stringSlice
+	fs.Var(&trusted, "trusted-peer", "Trusted peer IP/CIDR/DNS name (repeatable)")
 	mustParse(fs, args, "cluster")
 	if *token == "" {
 		*token = os.Getenv("CARDINAL_TOKEN")
@@ -379,11 +422,19 @@ func clusterServe(args []string) {
 	api.SetAuthToken(*token)
 	api.SetServerVersion(version)
 	orchestrator.SetAPIToken(*token)
+	if err := orchestrator.ConfigureClusterTLS(orchestrator.ClusterTLSConfig{CertFile: *tlsCert, KeyFile: *tlsKey, CAFile: *tlsCA}); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitFunc(1)
+	}
+	if err := orchestrator.ConfigureClusterTrustedPeers(trusted); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitFunc(1)
+	}
 
 	fmt.Printf("Starting cluster API server on %s:%d...\n", *host, *port)
 	fmt.Println("  Accepting replica requests from cluster peers")
 
-	if err := api.StartServer(*port, *host); err != nil {
+	if err := api.StartServerWithMutualTLS(*port, *host, *tlsCert, *tlsKey, *tlsCA); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)
 	}

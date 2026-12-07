@@ -15,7 +15,7 @@
   `MKNOD` убран из дефолта (`init.go`) с докой про `--cap-add MKNOD`.
   Тесты `dev_prune_test.go` (3 шт). Проверка: `GOOS=linux go vet` + компиляция
   тестов OK (рантайм-тесты — CI на linux).
-- [ ] **2. Seccomp default wired — фильтр включается в init, ждёт приёмки.**
+- [x] **2. Seccomp default wired — фильтр включается в init.**
   Компилятор: настоящая компиляция cBPF (`buildSeccompProgram`) с проверкой
   `AUDIT_ARCH_*`, отбивкой диапазона x32 на amd64 и terminator'ом; номера
   syscall'ов берутся из `unix.SYS_*` через per-arch таблицы

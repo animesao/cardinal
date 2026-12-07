@@ -80,8 +80,9 @@ var deniedSyscalls = []string{
 	"clock_settime", "clock_adjtime", "settimeofday", "adjtimex", "stime",
 	"sethostname", "setdomainname",
 
-	// Swap, log and raw port I/O.
-	"swapon", "swapoff", "syslog", "ioperm", "iopl",
+	// Swap, log and raw port I/O. Device-node creation stays blocked because
+	// Cardinal does not yet install a device-cgroup allowlist.
+	"swapon", "swapoff", "syslog", "ioperm", "iopl", "mknod", "mknodat",
 
 	// open_by_handle_at / name_to_handle_at hand out filesystem handles that
 	// bypass normal path checks — the other classic container escape.

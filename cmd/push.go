@@ -20,28 +20,14 @@ func Push(args []string) {
 	freeArgs := fs.Args()
 	if len(freeArgs) < 1 {
 		fmt.Println("Usage: cardinal push [-u username] [-p password] <image>[:<tag>]")
-		fmt.Println("  -u username  Registry username (or DOCKER_USERNAME env)")
-		fmt.Println("  -p password  Registry password (or DOCKER_PASSWORD env)")
+		fmt.Println("  -u username  Registry username (or saved credentials)")
+		fmt.Println("  -p password  Registry password (or saved credentials)")
 		exitFunc(1)
 	}
 
 	ref := freeArgs[0]
 
-	user := *username
-	pass := *password
-
-	if user == "" {
-		user = os.Getenv("DOCKER_USERNAME")
-	}
-	if pass == "" {
-		pass = os.Getenv("DOCKER_PASSWORD")
-	}
-
-	if user == "" || pass == "" {
-		fmt.Fprintf(os.Stderr, "Warning: no credentials provided. Push to Docker Hub may fail for private repos.\n")
-	}
-
-	if err := image.Push(ref, user, pass); err != nil {
+	if err := image.Push(ref, *username, *password); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)
 	}

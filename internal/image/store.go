@@ -103,3 +103,18 @@ func parseRef(ref string) (name, tag string) {
 	}
 	return ref, tag
 }
+
+// ValidateReference checks the syntax of an image reference without touching
+// the local store or the network. Handlers call it before any pull.
+func ValidateReference(ref string) error {
+	name, tag := parseRef(ref)
+	return validateImageReference(name, tag)
+}
+
+// DefaultContainerName derives the container name used when the request does
+// not set one: the last path segment of the repository, without tag.
+func DefaultContainerName(ref string) string {
+	name, _ := parseRef(ref)
+	parts := strings.Split(name, "/")
+	return parts[len(parts)-1]
+}

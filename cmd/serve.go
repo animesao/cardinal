@@ -41,11 +41,12 @@ WantedBy=multi-user.target
 func Serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	port := fs.Int("p", 2375, "API port")
-	host := fs.String("H", "127.0.0.1", "API host (external addresses require --token or CARDINAL_TOKEN)")
+	host := fs.String("H", "127.0.0.1", "API host (a token via --token or CARDINAL_TOKEN is required on every bind)")
 	daemon := fs.Bool("d", false, "Run as daemon (background)")
 	token := fs.String("token", "", "Authentication token (or CARDINAL_TOKEN env)")
 	certFile := fs.String("tls-cert", "", "TLS certificate file (requires --tls-key)")
 	keyFile := fs.String("tls-key", "", "TLS private key file (requires --tls-cert)")
+	clientCA := fs.String("tls-client-ca", "", "Require client certificates signed by this CA (cluster mTLS)")
 
 	mustParse(fs, args, "serve")
 
@@ -72,19 +73,36 @@ func Serve(args []string) {
 		}
 	}
 
-	// Token: flag > env var > disabled
+	// Token: flag > env var. Empty tokens are refused by api.startServer on every bind.
 	apiToken := *token
 	if apiToken == "" {
 		apiToken = os.Getenv("CARDINAL_TOKEN")
 	}
+	if err := container.InitAuditLogger(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error initializing audit logging: %v\n", err)
+		exitFunc(1)
+	}
 	api.SetAuthToken(apiToken)
 	api.SetServerVersion(version)
 	orchestrator.SetAPIToken(apiToken)
+	if *clientCA != "" {
+		if *certFile == "" || *keyFile == "" {
+			fmt.Fprintln(os.Stderr, "Error: --tls-client-ca requires --tls-cert and --tls-key")
+			exitFunc(1)
+		}
+		if err := orchestrator.ConfigureClusterTLS(orchestrator.ClusterTLSConfig{CertFile: *certFile, KeyFile: *keyFile, CAFile: *clientCA}); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			exitFunc(1)
+		}
+	}
 
 	if *daemon {
 		childArgs := []string{"serve", "-H", *host, "-p", fmt.Sprintf("%d", *port)}
 		if *certFile != "" {
 			childArgs = append(childArgs, "--tls-cert", *certFile, "--tls-key", *keyFile)
+		}
+		if *clientCA != "" {
+			childArgs = append(childArgs, "--tls-client-ca", *clientCA)
 		}
 		cmd := exec.Command("/proc/self/exe", append(childArgs, flag.Args()...)...)
 		if apiToken != "" {
@@ -122,12 +140,19 @@ func Serve(args []string) {
 			}
 		}
 		container.CloseEvents()
+		container.CloseAuditLogger()
 		log.Info("Shutdown complete")
 		exitFunc(0)
 	}()
 
-	if err := api.StartServerWithTLS(*port, *host, *certFile, *keyFile); err != nil {
-		log.Error("Server error: %v", err)
+	var serverErr error
+	if *clientCA != "" {
+		serverErr = api.StartServerWithMutualTLS(*port, *host, *certFile, *keyFile, *clientCA)
+	} else {
+		serverErr = api.StartServerWithTLS(*port, *host, *certFile, *keyFile)
+	}
+	if serverErr != nil {
+		log.Error("Server error: %v", serverErr)
 		exitFunc(1)
 	}
 }

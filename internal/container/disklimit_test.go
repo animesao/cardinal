@@ -3,8 +3,6 @@
 package container
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,20 +27,16 @@ func TestLoopDevicesAvailableIn(t *testing.T) {
 	}
 }
 
-func TestDiskLimitDegradable(t *testing.T) {
-	other := fmt.Errorf("mount disk: mkfs.ext4 failed: %w", errors.New("exit status 1"))
-	if diskLimitDegradable(other) {
-		t.Fatalf("non-loop failure must stay fatal")
+func TestDiskLimitFailuresAreFatal(t *testing.T) {
+	t.Setenv("CARDINAL_DATA_DIR", t.TempDir())
+	// No filesystem tools are available in this PATH, so installing the
+	// requested quota must fail rather than silently continuing unconstrained.
+	t.Setenv("PATH", t.TempDir())
+	c := &Container{ID: "test", DiskLimit: 1024}
+	if err := c.setupDiskLimit(); err == nil {
+		t.Fatal("requested disk limit silently degraded to no limit")
 	}
-
-	t.Setenv("CARDINAL_STRICT_DISK_LIMIT", "")
-	loopErr := errors.Join(ErrLoopUnavailable, errors.New("mount: exit status 32"))
-	if !diskLimitDegradable(loopErr) {
-		t.Fatalf("loop failure should degrade without strict mode")
-	}
-
-	t.Setenv("CARDINAL_STRICT_DISK_LIMIT", "1")
-	if diskLimitDegradable(loopErr) {
-		t.Fatalf("strict mode must fail closed")
+	if err := (&Container{ID: "unlimited"}).setupDiskLimit(); err != nil {
+		t.Fatalf("container without a disk limit should not invoke disk setup: %v", err)
 	}
 }

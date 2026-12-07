@@ -39,6 +39,13 @@ trap cleanup EXIT
 if ! cp -- "$SOURCE_BINARY" "$TMP_BINARY"; then
   fail "cannot copy the embedded cardinal binary from the AppImage mount"
 fi
+# Verify the embedded binary against the signed release manifest before any
+# privileged install. The caller supplies the release tag; there is no
+# unauthenticated local-package fallback.
+CARDINAL_RELEASE_TAG="${CARDINAL_RELEASE_TAG:-}" \
+  bash "$(dirname -- "${BASH_SOURCE[0]}")/scripts/verify-release.sh" "$SOURCE_APPIMAGE" \
+  || fail "embedded binary is not covered by a verified release manifest"
+
 chmod 0755 "$TMP_BINARY"
 
 if [[ "$EUID" -eq 0 ]]; then

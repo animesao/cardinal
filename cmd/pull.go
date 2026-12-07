@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"cardinal/internal/container"
 	"cardinal/internal/image"
 )
 
@@ -34,6 +35,8 @@ func Pull(args []string) {
 	}
 
 	_, err := image.PullWithPlatform(ref, platformOS, platformArch)
+	container.LogAuditEvent(container.AuditEventImagePull, "", "", err == nil,
+		&container.AuditDetails{Image: ref}, err)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitFunc(1)

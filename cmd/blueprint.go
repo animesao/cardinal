@@ -680,25 +680,12 @@ func blueprintInstall(args []string) {
 
 	// Parse capabilities
 	var capAdd []string
-	needsNetAdmin := false
 	if tpl.CapAdd != "" {
 		for _, c := range strings.Split(tpl.CapAdd, ",") {
 			c = strings.TrimSpace(c)
 			if c != "" {
 				capAdd = append(capAdd, c)
-				if strings.ToUpper(c) == "NET_ADMIN" {
-					needsNetAdmin = true
-				}
 			}
-		}
-	}
-
-	// Enable IP forwarding and UFW forwarding for VPN containers
-	if needsNetAdmin {
-		enableIPForward()
-		if err := enableUFWForward(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error configuring firewall forwarding: %v\n", err)
-			exitFunc(1)
 		}
 	}
 
@@ -815,95 +802,6 @@ func fetchBlueprintRegistry() (*blueprintRegistry, error) {
 	return merged, nil
 }
 
-func enableUFWForward() error {
-	if _, err := exec.LookPath("ufw"); err != nil {
-		return nil
-	}
-	def := "/etc/default/ufw"
-	data, err := os.ReadFile(def)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", def, err)
-	}
-	content := string(data)
-	if strings.Contains(content, "DEFAULT_FORWARD_POLICY=\"ACCEPT\"") {
-		return nil
-	}
-	content = strings.ReplaceAll(content, "DEFAULT_FORWARD_POLICY=\"DROP\"", "DEFAULT_FORWARD_POLICY=\"ACCEPT\"")
-	if err := os.WriteFile(def, []byte(content), 0644); err != nil {
-		return fmt.Errorf("write %s: %w", def, err)
-	}
-
-	iface := defaultRouteInterface()
-	if iface == "" {
-		iface = "eth0"
-	}
-	masqueradeAdded := false
-	establishedAdded := false
-	wgAdded := false
-	rollback := func(cause error) error {
-		var rollbackErr error
-		setRollbackErr := func(err error) {
-			if err != nil && rollbackErr == nil {
-				rollbackErr = err
-			}
-		}
-		if wgAdded {
-			setRollbackErr(exec.Command("iptables", "-D", "FORWARD", "-i", "wg0", "-j", "ACCEPT").Run())
-		}
-		if establishedAdded {
-			setRollbackErr(exec.Command("iptables", "-D", "FORWARD", "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT").Run())
-		}
-		if masqueradeAdded {
-			setRollbackErr(exec.Command("iptables", "-t", "nat", "-D", "POSTROUTING", "-o", iface, "-j", "MASQUERADE").Run())
-		}
-		if restoreErr := os.WriteFile(def, data, 0644); restoreErr != nil {
-			setRollbackErr(fmt.Errorf("restore %s: %w", def, restoreErr))
-		}
-		if reloadErr := exec.Command("ufw", "reload").Run(); reloadErr != nil {
-			setRollbackErr(fmt.Errorf("reload ufw after rollback: %w", reloadErr))
-		}
-		if rollbackErr != nil {
-			return fmt.Errorf("%w; rollback failed: %v", cause, rollbackErr)
-		}
-		return cause
-	}
-	if err := exec.Command("ufw", "reload").Run(); err != nil {
-		return rollback(fmt.Errorf("reload ufw: %w", err))
-	}
-	fmt.Println("  Enabled UFW forwarding (DEFAULT_FORWARD_POLICY=ACCEPT)")
-
-	if err := exec.Command("iptables", "-t", "nat", "-C", "POSTROUTING", "-o", iface, "-j", "MASQUERADE").Run(); err != nil {
-		if err := exec.Command("iptables", "-t", "nat", "-A", "POSTROUTING", "-o", iface, "-j", "MASQUERADE").Run(); err != nil {
-			return rollback(fmt.Errorf("add iptables masquerade rule: %w", err))
-		}
-		masqueradeAdded = true
-		fmt.Printf("  Added iptables MASQUERADE rule for %s\n", iface)
-	}
-	if err := exec.Command("iptables", "-A", "FORWARD", "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT").Run(); err != nil {
-		return rollback(fmt.Errorf("add established forwarding rule: %w", err))
-	}
-	establishedAdded = true
-	if err := exec.Command("iptables", "-A", "FORWARD", "-i", "wg0", "-j", "ACCEPT").Run(); err != nil {
-		return rollback(fmt.Errorf("add wg0 forwarding rule: %w", err))
-	}
-	wgAdded = true
-	return nil
-}
-
-func defaultRouteInterface() string {
-	out, err := exec.Command("ip", "route", "get", "8.8.8.8").Output()
-	if err != nil {
-		return ""
-	}
-	fields := strings.Fields(string(out))
-	for i, f := range fields {
-		if f == "dev" && i+1 < len(fields) {
-			return fields[i+1]
-		}
-	}
-	return ""
-}
-
 func ufwAllowPort(port int, proto string) bool {
 	if _, err := exec.LookPath("ufw"); err != nil {
 		return false
@@ -920,20 +818,6 @@ func ufwAllowPort(port int, proto string) bool {
 		return false
 	}
 	return true
-}
-
-func enableIPForward() {
-	data, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
-	if err != nil {
-		return
-	}
-	if strings.TrimSpace(string(data)) == "1" {
-		return
-	}
-	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0644); err != nil {
-		return
-	}
-	fmt.Println("  Enabled IP forwarding (net.ipv4.ip_forward = 1)")
 }
 
 func getPublicIP() string {

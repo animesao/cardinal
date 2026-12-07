@@ -193,13 +193,15 @@ runtime. A function image must therefore expose an HTTP endpoint.
 
 `internal/orchestrator/dns.go` provides a small UDP DNS server:
 
-- `StartDNSServer(addr)` listens for UDP queries;
-- `handleDNSQuery` extracts the service name and answers with A records;
+- `StartDNSServer(ctx, addr)` listens for UDP queries until the context is canceled;
+- no daemon code path calls `StartDNSServer` yet: `cardinal serve` does not start DNS;
+- `handleDNSQuery` extracts the service name and answers with A and AAAA records;
 - `ResolveService` prefers the in-memory DNS record map and falls back to
   discovering container IPs;
-- `AddDNSRecord`/`RemoveDNSRecord` are called when containers start and stop.
+- `AddDNSRecord`/`RemoveDNSRecord` have no production call sites; records are only
+  added by library callers or tests.
 
-**Partial:** this is a minimal A-record responder. It has no DNSSEC, no
+**Partial:** this is a minimal A/AAAA responder that is not started by the daemon. It has no DNSSEC, no
 recursion, no caching semantics, and no TCP fallback.
 
 ## Metrics and events

@@ -249,16 +249,33 @@ func ensureNetworkFirewall(n *UserNetwork) error {
 		}
 		masqAdded = true
 	}
-	ensureLocalhostMasquerade(n.Subnet)
-	ensureLocalhostRouting(n.Bridge)
-
-	addedForward := make([][]string, 0, 2)
+	addedForward := make([][]string, 0, 3)
 	rollback := func() {
 		if masqAdded {
 			_ = exec.Command("iptables", append([]string{"-t", "nat", "-D", "POSTROUTING"}, masqRule...)...).Run()
 		}
 		for _, rule := range addedForward {
 			_ = exec.Command("iptables", append([]string{"-D"}, rule...)...).Run()
+		}
+	}
+	ensureLocalhostMasquerade(n.Subnet)
+	// Metadata and link-local services must be unreachable from every bridge.
+	// Insert guards before the broad forwarding accepts below.
+	if err := ensureLocalhostRoutingChecked(n.Bridge); err != nil {
+		rollback()
+		return fmt.Errorf("configure loopback egress guards: %w", err)
+	}
+
+	for _, dst := range []string{"127.0.0.0/8", "169.254.0.0/16"} {
+		rule := []string{"FORWARD", "-i", n.Bridge, "-d", dst, "-j", "DROP"}
+		check := append([]string{"-C"}, rule...)
+		if err := exec.Command("iptables", check...).Run(); err != nil {
+			add := append([]string{"-I", "FORWARD", "1"}, rule[1:]...)
+			if err := exec.Command("iptables", add...).Run(); err != nil {
+				rollback()
+				return fmt.Errorf("configure network egress guard %s: %w", dst, err)
+			}
+			addedForward = append(addedForward, rule)
 		}
 	}
 	for _, rule := range [][]string{{"FORWARD", "-i", n.Bridge, "-j", "ACCEPT"}, {"FORWARD", "-o", n.Bridge, "-j", "ACCEPT"}} {

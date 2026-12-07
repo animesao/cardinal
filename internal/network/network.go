@@ -70,21 +70,11 @@ func EnsureSysctl() {
 	}
 }
 
-func EnsureUFW() {
-	if _, err := exec.Command("ufw", "status").Output(); err != nil {
-		return
-	}
-	if err := exec.Command("ufw", "route", "allow", "in", "on", BridgeName).Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: ufw allow in: %v\n", err)
-	}
-	if err := exec.Command("ufw", "route", "allow", "out", "on", BridgeName).Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: ufw allow out: %v\n", err)
-	}
-}
-
+// EnsureNetBase configures the kernel and bridge firewall rules directly.
+// It never changes the administrator's UFW policy: UFW is a host security
+// boundary and must not be relaxed merely to make Cardinal networking work.
 func EnsureNetBase() {
 	EnsureSysctl()
-	EnsureUFW()
 	_ = EnsureBridge()
 }
 
@@ -302,6 +292,12 @@ func localhostInputGuards(bridge string) [][]string {
 }
 
 func ensureLocalhostRouting(bridge string) {
+	if err := ensureLocalhostRoutingChecked(bridge); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v (route_localnet stays off)\n", err)
+	}
+}
+
+func ensureLocalhostRoutingChecked(bridge string) error {
 	for _, rule := range localhostInputGuards(bridge) {
 		if err := exec.Command("iptables", append([]string{"-C", "INPUT"}, rule...)...).Run(); err == nil {
 			continue
@@ -309,13 +305,13 @@ func ensureLocalhostRouting(bridge string) {
 		if err := exec.Command("iptables", append([]string{"-I", "INPUT", "1"}, rule...)...).Run(); err != nil {
 			// Never enable route_localnet without the guards: that would
 			// expose host-loopback services to containers.
-			fmt.Fprintf(os.Stderr, "Warning: iptables loopback input guard %s: %v (route_localnet stays off)\n", bridge, err)
-			return
+			return fmt.Errorf("iptables loopback input guard %s: %w", bridge, err)
 		}
 	}
 	if err := exec.Command("sysctl", "-w", "net.ipv4.conf."+bridge+".route_localnet=1").Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: sysctl route_localnet %s: %v\n", bridge, err)
+		return fmt.Errorf("sysctl route_localnet %s: %w", bridge, err)
 	}
+	return nil
 }
 
 func removeLocalhostRouting(bridge string) {
@@ -325,11 +321,16 @@ func removeLocalhostRouting(bridge string) {
 	}
 }
 
+// networkShortID is the single source of veth interface names. Both the
+// network setup path and the segmentation/isolation rules use it, so an
+// interface created here is always the one the rules reference. Twelve hex
+// characters keep "ve"/"vc" + id within the 15-byte IFNAMSIZ limit.
 func networkShortID(id string) string {
-	if len(id) <= 8 {
+	id = strings.ToLower(id)
+	if len(id) <= 12 {
 		return id
 	}
-	return id[:8]
+	return id[:12]
 }
 
 func SetupVeth(containerID string, pid int, containerIP string) error {

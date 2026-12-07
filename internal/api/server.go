@@ -4,6 +4,8 @@ package api
 
 import (
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"cardinal/internal/container"
 	"cardinal/internal/state"
 )
 
@@ -51,8 +54,21 @@ func StartServer(port int, host string) error {
 // certificate and key paths are provided. External binds still require a
 // Bearer token even when TLS is enabled.
 func StartServerWithTLS(port int, host, certFile, keyFile string) error {
+	return startServer(port, host, certFile, keyFile, "", false)
+}
+
+// StartServerWithMutualTLS serves cluster RPC with mandatory client
+// certificates signed by clientCAFile, in addition to bearer authentication.
+func StartServerWithMutualTLS(port int, host, certFile, keyFile, clientCAFile string) error {
+	return startServer(port, host, certFile, keyFile, clientCAFile, true)
+}
+
+func startServer(port int, host, certFile, keyFile, clientCAFile string, mutualTLS bool) error {
 	if (certFile == "") != (keyFile == "") {
 		return fmt.Errorf("TLS requires both certificate and key files")
+	}
+	if mutualTLS && clientCAFile == "" {
+		return fmt.Errorf("mutual TLS requires a client CA file")
 	}
 	if isExternalHost(host) && authToken == "" {
 		return fmt.Errorf("refusing to expose API on %s without an authentication token; use --token or CARDINAL_TOKEN", host)
@@ -81,8 +97,8 @@ func StartServerWithTLS(port int, host, certFile, keyFile string) error {
 	mux.HandleFunc("/system/prune", handleSystemPrune)
 
 	// Cluster endpoints (for cross-node orchestration)
-	mux.HandleFunc("/cluster/", handleClusterRouter)
-	mux.HandleFunc("/cluster/containers", handleListContainersOnNode)
+	mux.HandleFunc("/cluster/", requireClusterTLS(handleClusterRouter))
+	mux.HandleFunc("/cluster/containers", requireClusterTLS(handleListContainersOnNode))
 
 	// Prometheus metrics endpoint
 	mux.Handle("/metrics", metricsHandler())
@@ -108,7 +124,7 @@ func StartServerWithTLS(port int, host, certFile, keyFile string) error {
 	fmt.Printf("  curl %s://%s/images/json\n", scheme, addr)
 
 	server := &http.Server{
-		Handler:           hostGuardMiddleware(host, corsMiddleware(rateLimiter(authMiddleware(jsonContentType(mux))))),
+		Handler:           hostGuardMiddleware(host, corsMiddleware(rateLimiter(auditMiddleware(authMiddleware(jsonContentType(mux)))))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -116,6 +132,19 @@ func StartServerWithTLS(port int, host, certFile, keyFile string) error {
 		MaxHeaderBytes:    1 << 20,
 	}
 	if certFile != "" {
+		if mutualTLS {
+			caPEM, err := os.ReadFile(clientCAFile)
+			if err != nil {
+				_ = listener.Close()
+				return fmt.Errorf("read cluster client CA: %w", err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPEM) {
+				_ = listener.Close()
+				return fmt.Errorf("cluster client CA contains no certificates")
+			}
+			server.TLSConfig = &tls.Config{ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS13}
+		}
 		return server.ServeTLS(listener, certFile, keyFile)
 	}
 	return server.Serve(listener)
@@ -138,6 +167,19 @@ func isExternalHost(host string) bool {
 	return true
 }
 
+// requireClusterTLS refuses cluster RPC over a plaintext connection. Cluster
+// peers always dial https (see orchestrator), so a plaintext request can only
+// come from a client that would send a bearer token in the clear.
+func requireClusterTLS(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			writeError(w, http.StatusForbidden, "cluster endpoints require TLS (start serve with --tls-cert and --tls-key)")
+			return
+		}
+		next(w, r)
+	}
+}
+
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if authToken == "" {
@@ -150,7 +192,54 @@ func authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		container.LogAuditEvent(container.AuditEventAuth, "", "", false, nil, fmt.Errorf("invalid or missing bearer token"))
 		writeError(w, http.StatusForbidden, "Forbidden: invalid or missing authentication token")
+	})
+}
+
+type auditResponseWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *auditResponseWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *auditResponseWriter) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *auditResponseWriter) Flush() {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *auditResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func auditMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder := &auditResponseWriter{ResponseWriter: w}
+		next.ServeHTTP(recorder, r)
+		status := recorder.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		var auditErr error
+		if status >= 400 {
+			auditErr = fmt.Errorf("HTTP %d", status)
+		}
+		container.LogAPIRequest(r.Method, r.URL.Path, r.RemoteAddr, status < 400, auditErr)
 	})
 }
 
@@ -277,19 +366,15 @@ type rateBucket struct {
 
 func rateLimiter(next http.Handler) http.Handler {
 	const (
-		rate       = 25.0 // tokens per second
-		bucket     = 50   // initial burst
-		maxClients = 4096 // hard cap on tracked IPs
+		rate       = 25.0
+		bucket     = 50
+		maxClients = 4096
 	)
 	var (
-		mu      sync.Mutex
-		clients = map[string]*rateBucket{}
+		mu        sync.Mutex
+		clients   = map[string]*rateBucket{}
+		lastPrune = time.Now()
 	)
-	prune := func(maxAge time.Duration) {
-		mu.Lock()
-		defer mu.Unlock()
-		pruneLocked(clients, maxAge)
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {
@@ -299,17 +384,25 @@ func rateLimiter(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		now := time.Now()
 		mu.Lock()
+		if now.Sub(lastPrune) >= time.Minute {
+			pruneLocked(clients, 10*time.Minute)
+			lastPrune = now
+		}
 		state, ok := clients[host]
 		if !ok {
-			// Evict stale entries before admitting a new client when at capacity.
 			if len(clients) >= maxClients {
 				pruneLocked(clients, 10*time.Minute)
 			}
-			state = &rateBucket{tokens: bucket, last: time.Now()}
+			if len(clients) >= maxClients {
+				mu.Unlock()
+				writeError(w, http.StatusTooManyRequests, "rate limiter client capacity exceeded")
+				return
+			}
+			state = &rateBucket{tokens: bucket, last: now}
 			clients[host] = state
 		}
-		now := time.Now()
 		state.tokens += now.Sub(state.last).Seconds() * rate
 		if state.tokens > bucket {
 			state.tokens = bucket
@@ -322,11 +415,6 @@ func rateLimiter(next http.Handler) http.Handler {
 		}
 		state.tokens--
 		mu.Unlock()
-
-		// Periodic prune on every request to prevent unbounded growth.
-		if len(clients) > maxClients/2 {
-			go prune(10 * time.Minute)
-		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -370,10 +458,15 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 // подчёркивание, до 63 символов. Имя попадает в /etc/hosts и DNS
 // контейнера, поэтому произвольные символы недопустимы.
 func validContainerName(name string) bool {
-	if name == "" || len(name) > 63 {
+	if name == "" || len(name) > 63 || name == "." || name == ".." {
 		return false
 	}
+	first := true
 	for _, r := range name {
+		if first && !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+		first = false
 		switch {
 		case r >= 'a' && r <= 'z',
 			r >= 'A' && r <= 'Z',

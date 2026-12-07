@@ -499,7 +499,7 @@ cardinal down -a
 
 ### `cardinal serve [-p PORT] [-H HOST] [-d] [--token TOKEN] [--tls-cert FILE --tls-key FILE]`
 
-Start the REST API. Defaults are `127.0.0.1:2375`; `CARDINAL_HOST` can override host/port and `CARDINAL_TOKEN` can provide the token. External binds require a token. Supply both TLS files to serve HTTPS; the API still requires a Bearer token for external binds.
+Start the REST API. Defaults are `127.0.0.1:2375`; `CARDINAL_HOST` can override host/port and `CARDINAL_TOKEN` can provide the token. A token is mandatory on every bind, including loopback. Supply both TLS files to serve HTTPS.
 
 ```bash
 cardinal serve
@@ -579,7 +579,7 @@ Remove unused containers, images and volumes according to the runtime's cleanup 
 
 ### `cardinal system df`
 
-Show disk usage across Images, Containers, Overlay, Volumes, Logs, Backups and Cache, plus the total and the data directory. Volumes need `cardinal volume prune` — `system prune` never touches them.
+Show disk usage across Images, Containers, Overlay, Volumes, Logs, Backups and Cache, plus the total and the data directory. `system prune` removes only volumes that no container references; `cardinal volume prune` is the explicit volume cleanup.
 
 ### `cardinal update [--check]`
 

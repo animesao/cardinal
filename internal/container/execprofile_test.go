@@ -3,8 +3,6 @@
 package container
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -156,44 +154,30 @@ func TestExecEnvKeepsContainerPath(t *testing.T) {
 	}
 }
 
-func TestStageAndLoadExecProfile(t *testing.T) {
+func TestExecProfileMemfdIsPrivateAndReadable(t *testing.T) {
 	dir := t.TempDir()
-	c := &Container{
-		ID:         "test",
-		User:       "1000:1000",
-		CapAdd:     []string{"NET_ADMIN"},
-		Env:        []string{"PATH=/usr/bin"},
-		WorkingDir: "/home/container",
-	}
-	if err := stageExecProfile(c, dir); err != nil {
-		t.Fatalf("stageExecProfile: %v", err)
-	}
-	// stageExecProfile кладёт профиль в <merged>/cardinal/ — там же, где
-	// живут остальные утилиты cardinal внутри контейнера.
-	path := filepath.Join(dir, strings.TrimPrefix(ExecHelperDir, "/"), filepath.Base(ExecProfilePath))
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("профиль не записан: %v", err)
-	}
-	p, err := loadExecProfile(path)
+	c := &Container{ID: "test", User: "1000:1000", WorkingDir: "/work"}
+	f, err := newExecProfileFileAtRoot(c, dir)
 	if err != nil {
-		t.Fatalf("loadExecProfile: %v", err)
+		t.Fatalf("newExecProfileFileAtRoot: %v", err)
 	}
-	if !p.HasUser || p.UID != 1000 {
-		t.Errorf("пользователь не сохранился: %+v", p)
-	}
-	if p.WorkingDir != "/home/container" {
-		t.Errorf("working dir не сохранился: %+v", p)
-	}
-	if len(p.Capabilities) == 0 {
-		t.Errorf("capabilities пусты: %+v", p)
-	}
-	// Профиль читается только владельцем.
-	info, err := os.Stat(path)
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0077 != 0 {
-		t.Errorf("профиль доступен группе/остальным: %v", info.Mode().Perm())
+	if info.Mode().Perm()&0077 != 0 || info.Size() == 0 || info.Size() > maxExecProfileSize {
+		t.Fatalf("unexpected memfd metadata: mode=%v size=%d", info.Mode(), info.Size())
+	}
+	if _, err := f.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := decodeExecProfile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !profile.HasUser || profile.UID != 1000 || profile.GID != 1000 || profile.WorkingDir != "/work" {
+		t.Fatalf("profile did not round-trip: %+v", profile)
 	}
 }
 
@@ -201,11 +185,13 @@ func TestExecHelperRejectsBadInvocations(t *testing.T) {
 	if code := ExecHelperMain(nil); code != 2 {
 		t.Errorf("код выхода без команды = %d, ожидался 2", code)
 	}
-	if code := ExecHelperMain([]string{"--profile"}); code != 2 {
-		t.Errorf("код выхода с --profile без значения = %d, ожидался 2", code)
+	if code := ExecHelperMain([]string{"--profile-fd"}); code != 2 {
+		t.Errorf("код выхода с --profile-fd без значения = %d, ожидался 2", code)
 	}
-	// Несуществующий профиль => отказ, а не exec без ограничений.
-	if code := ExecHelperMain([]string{"--profile", "/nonexistent/profile.json", "--", "/bin/true"}); code != 1 {
+	if code := ExecHelperMain([]string{"--profile", "/tmp/policy", "--", "/bin/true"}); code != 1 {
+		t.Errorf("path-based profile must fail closed, got %d", code)
+	}
+	if code := ExecHelperMain([]string{"--profile-fd", "999999", "--", "/bin/true"}); code != 1 {
 		t.Errorf("код выхода с битым профилем = %d, ожидался 1", code)
 	}
 }
