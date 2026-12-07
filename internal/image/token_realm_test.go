@@ -1,6 +1,9 @@
 package image
 
-import "testing"
+import (
+	"net/url"
+	"testing"
+)
 
 // Docker Hub challenges point at auth.docker.io, which is not a user-facing
 // allowlist entry. The realm must still be accepted under strict mode.
@@ -34,4 +37,43 @@ func TestValidateTokenRealmAcceptsRegistryOwnRealm(t *testing.T) {
 	if _, err := validateTokenRealm("ghcr.io", "https://ghcr.io/token"); err != nil {
 		t.Fatalf("own realm rejected: %v", err)
 	}
+}
+
+// Blob downloads from Docker Hub redirect to a CDN or object-storage host that
+// is not a user-facing allowlist entry. Such redirects must be accepted.
+func TestValidateRedirectAcceptsRegistryCDN(t *testing.T) {
+	t.Setenv("CARDINAL_REGISTRY_STRICT", "1")
+	for _, raw := range []string{
+		"https://production.cloudflare.docker.com/layers/blob",
+		"https://docker-images-prod.example.r2.cloudflarestorage.com/blob",
+	} {
+		u := mustParseURL(t, raw)
+		if err := validateRedirectURL(u); err != nil {
+			t.Errorf("redirect to %s rejected: %v", raw, err)
+		}
+	}
+}
+
+func TestValidateRedirectRejectsUnsafeTargets(t *testing.T) {
+	t.Setenv("CARDINAL_REGISTRY_STRICT", "1")
+	for _, raw := range []string{
+		"http://production.cloudflare.docker.com/blob",
+		"https://169.254.169.254/latest/meta-data",
+		"https://10.0.0.5/blob",
+		"https://localhost/blob",
+	} {
+		u := mustParseURL(t, raw)
+		if err := validateRedirectURL(u); err == nil {
+			t.Errorf("unsafe redirect to %s was accepted", raw)
+		}
+	}
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse %s: %v", raw, err)
+	}
+	return u
 }

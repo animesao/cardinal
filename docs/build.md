@@ -7,7 +7,7 @@
 
 ## Requirements
 
-- Go 1.26+ (the module targets `go 1.26.0`; CI and release tooling pin `1.26.10`)
+- Go 1.26+ (the module targets `go 1.26.0`; CI and release tooling pin `1.26.11`)
 - Linux runtime checks: `cardinal doctor` and `cardinal security check`
 - Linux for container execution features
 - Optional: `git` for version injection and release metadata

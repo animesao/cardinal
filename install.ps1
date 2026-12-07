@@ -1,6 +1,6 @@
 param(
     [string]$InstallDir = "$env:USERPROFILE\.cardinal\bin",
-    [string]$GoVersion = "1.26.10",
+    [string]$GoVersion = "1.26.11",
     [string]$Version = "v2.4.14",
     [Parameter(Mandatory = $true)][ValidatePattern("^[0-9a-fA-F]{40}$")][string]$SourceCommit,
     [ValidatePattern("^[0-9a-fA-F]{64}$")][string]$GoMSISHA256,
