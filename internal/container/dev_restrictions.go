@@ -20,12 +20,19 @@ func RestrictDevShm(merged string) error {
 		return fmt.Errorf("create /dev/shm: %w", err)
 	}
 
-	// Mount tmpfs on /dev/shm with size limit and noexec
-	opts := "size=64M,mode=1777,noexec,nosuid,nodev"
-	if err := exec.Command("mount", "-t", "tmpfs", "-o", opts, "tmpfs", devShm).Run(); err != nil {
+	// Preferred: one mount with the hardening options. Some kernels reject the
+	// combined option string, so fall back to a plain mount and apply the same
+	// flags with a remount. The remount is required: if the flags cannot be
+	// applied, the mount fails rather than leaving /dev/shm executable.
+	if exec.Command("mount", "-t", "tmpfs", "-o", "size=64M,mode=1777,noexec,nosuid,nodev", "tmpfs", devShm).Run() == nil {
+		return nil
+	}
+	if err := exec.Command("mount", "-t", "tmpfs", "-o", "size=64M,mode=1777", "tmpfs", devShm).Run(); err != nil {
 		return fmt.Errorf("mount /dev/shm: %w", err)
 	}
-
+	if err := exec.Command("mount", "-o", "remount,noexec,nosuid,nodev", devShm).Run(); err != nil {
+		return fmt.Errorf("harden /dev/shm (noexec,nosuid,nodev): %w", err)
+	}
 	return nil
 }
 
@@ -38,12 +45,19 @@ func RestrictDevMqueue(merged string) error {
 		return fmt.Errorf("create /dev/mqueue: %w", err)
 	}
 
-	// Mount mqueue filesystem with restrictive options
-	opts := "mode=1777,noexec,nosuid,nodev"
-	if err := exec.Command("mount", "-t", "mqueue", "-o", opts, "mqueue", devMqueue).Run(); err != nil {
+	// Preferred: one mount with the hardening options. Some kernels do not
+	// accept them for mqueue, so fall back to a plain mount. The mount itself
+	// must succeed; the extra flags are then applied best-effort, and a failure
+	// is reported so the reduced hardening is visible in the logs.
+	if exec.Command("mount", "-t", "mqueue", "-o", "mode=1777,noexec,nosuid,nodev", "mqueue", devMqueue).Run() == nil {
+		return nil
+	}
+	if err := exec.Command("mount", "-t", "mqueue", "mqueue", devMqueue).Run(); err != nil {
 		return fmt.Errorf("mount /dev/mqueue: %w", err)
 	}
-
+	if err := exec.Command("mount", "-o", "remount,noexec,nosuid,nodev", devMqueue).Run(); err != nil {
+		log.Warn("/dev/mqueue mounted without noexec,nosuid,nodev: %v", err)
+	}
 	return nil
 }
 

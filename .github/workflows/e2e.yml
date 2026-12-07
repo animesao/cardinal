@@ -142,7 +142,11 @@ jobs:
 
           if ! sudo -E ./cardinal-e2e run --rm --network none alpine:latest \
                 echo CARDINAL_E2E_OK >"$log" 2>&1; then
-            echo "::error::cardinal run --network none failed (see $log)"
+            # The annotation carries the tail of the captured output, so the
+            # failure reason is visible through the checks API, not only in
+            # the job log.
+            tail_msg=$(tail -n 5 "$log" 2>/dev/null | tr '\n' ' ' | cut -c1-900)
+            echo "::error::cardinal run --network none failed (see $log): ${tail_msg}"
             echo "----- captured stdout/stderr -----"
             cat "$log"
             echo "----- end capture -----"
