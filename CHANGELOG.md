@@ -1,9 +1,21 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.7`
-**Project release:** `v2.4.7`
+**Documentation version:** `2.5.0`
+**Project release:** `v2.5.0`
 <!-- cardinal-version:end -->
 
 ## Unreleased
+
+## 2.5.0 (2026-12-07)
+
+### Changed
+
+- **Snap package renamed to `cardinal-cli`.** The name is registered on the Snap Store. The `cardinal` alias is removed. The snap version now comes from `VERSION`, and it is built with Go 1.26.11.
+- **Snap install docs corrected.** `install-snap.md` and `running.md` (EN and RU) no longer claim that a snap is attached to GitHub Releases. The snap is not published yet.
+- **README rewritten for 2.5.0.** Examples now use the CLI's double-dash flags, the release formats list matches the goreleaser output (deb, rpm, archlinux, apk), and the feature summary matches the current code.
+
+### Notes
+
+- There are no Go code changes since 2.4.15. Runtime behavior is the same as 2.4.15; this release changes packaging, docs, and version numbers.
 
 ## 2.4.15 (2026-12-07)
 
