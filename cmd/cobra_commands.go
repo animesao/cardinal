@@ -319,13 +319,13 @@ Flags:
   -p int                  API port (default 2375)
   -H string               API host (default 127.0.0.1)
   -d                      Run as daemon (foreground by default)
-  --token string          Auth token (or CARDINAL_TOKEN env)
+  --token string          Auth token (prefer CARDINAL_TOKEN env: a flag is visible in ps)
   --tls-cert string       TLS certificate file
   --tls-key string        TLS private key file
 
 Examples:
-  cardinal serve                         # foreground, port 2375
-  cardinal serve -p 2376 -d              # daemon, port 2376
+  CARDINAL_TOKEN=... cardinal serve      # foreground, port 2375 (token is required)
+  CARDINAL_TOKEN=... cardinal serve -p 2376 -d   # daemon, port 2376
   sudo cardinal serve on -p 2375         # systemd service, auto-start
   sudo cardinal serve off                # stop and disable service
   cardinal serve status                  # check if running

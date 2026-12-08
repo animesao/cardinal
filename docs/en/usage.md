@@ -920,7 +920,8 @@ cardinal volume prune
 Start a Docker-compatible REST API server.
 
 ```bash
-cardinal serve -p 2375  # localhost only by default; use --token for external bind
+export CARDINAL_TOKEN="<strong-random-token>"  # a token is required on every bind, including localhost
+cardinal serve -p 2375
 ```
 
 Compatible with Docker clients, Portainer, VS Code Dev Containers, and CI tools.
@@ -984,8 +985,9 @@ cardinal cluster node inspect <id>
 # List nodes (short view)
 cardinal cluster ls
 
-# Start API server (accepts remote replica requests)
-cardinal cluster serve -p 2375
+# Start API server (accepts remote replica requests; mutual TLS is required)
+export CARDINAL_TOKEN="<strong-random-token>"
+cardinal cluster serve -p 2375 --tls-cert node.pem --tls-key node-key.pem --tls-ca ca.pem
 
 # Or start API server automatically on init/join
 cardinal cluster init --name prod --serve
