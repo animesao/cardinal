@@ -499,11 +499,12 @@ cardinal down -a
 
 ### `cardinal serve [-p PORT] [-H HOST] [-d] [--token TOKEN] [--tls-cert FILE --tls-key FILE]`
 
-Start the REST API. Defaults are `127.0.0.1:2375`; `CARDINAL_HOST` can override host/port and `CARDINAL_TOKEN` can provide the token. A token is mandatory on every bind, including loopback. Supply both TLS files to serve HTTPS.
+Start the REST API. Defaults are `127.0.0.1:2375`; `CARDINAL_HOST` can override host/port and `CARDINAL_TOKEN` can provide the token. A token is mandatory on every bind, including loopback. Supply both TLS files to serve HTTPS. Prefer `CARDINAL_TOKEN` over `--token`: a flag value is visible to other users in the process list (`ps`).
 
 ```bash
+export CARDINAL_TOKEN="<strong-random-token>"
 cardinal serve
-cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" --tls-cert /etc/cardinal/server.crt --tls-key /etc/cardinal/server.key -d
+cardinal serve -H 0.0.0.0 -p 2375 --tls-cert /etc/cardinal/server.crt --tls-key /etc/cardinal/server.key -d
 ```
 
 ### `cardinal doctor [--strict]` and `cardinal security check [--strict]`
@@ -514,11 +515,6 @@ Run read-only host/runtime checks. The commands inspect permissions, required Li
 cardinal doctor
 cardinal doctor --strict
 cardinal security check
-```
-
-```bash
-cardinal serve
-cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" -d
 ```
 
 ### `cardinal cluster COMMAND`

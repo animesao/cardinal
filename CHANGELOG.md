@@ -5,6 +5,16 @@
 
 ## Unreleased
 
+### Security
+
+- **`--token` warning**: `cardinal serve --token` prints a warning that a flag is visible in the process list. Set `CARDINAL_TOKEN` instead. The flag still works. `cluster serve` and `cluster join` do not warn yet.
+
+### Fixed
+
+- **`serve on` without a token**: the systemd unit is no longer installed when no token is set. Before, it restarted every 5 seconds with the API refusing to start.
+- **Version markers in READMEs**: `docs/README.md` and `contrib/{gentoo,nix,void}/README.md` were stuck on `2.4.10`. `scripts/sync-docs-version.sh` now checks every tracked README with a version marker, so a stale value fails `--check`.
+- **Docs examples**: `serve` examples set `CARDINAL_TOKEN` (a token is required on every bind). `cluster serve` examples include the mutual-TLS flags (`--tls-cert`, `--tls-key`, `--tls-ca`), which the command requires. A duplicate `serve` block under `doctor` was removed. EN and RU are updated together.
+
 ## 2.5.0 (2026-12-07)
 
 ### Changed

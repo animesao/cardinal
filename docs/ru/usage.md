@@ -951,7 +951,8 @@ cardinal down -a
 Запустить Docker-совместимый REST API сервер.
 
 ```bash
-cardinal serve -p 2375  # по умолчанию только localhost; для внешнего bind нужен --token
+export CARDINAL_TOKEN="<strong-random-token>"  # token обязателен на любом bind, включая localhost
+cardinal serve -p 2375
 ```
 
 Совместим с Docker-клиентами, Portainer, VS Code Dev Containers и CI.
@@ -1013,8 +1014,9 @@ cardinal cluster node inspect <id>
 # Список нод (кратко)
 cardinal cluster ls
 
-# Запустить API-сервер (принимает запросы на реплики от других нод)
-cardinal cluster serve -p 2375
+# Запустить API-сервер (принимает запросы на реплики от других нод; нужен взаимный TLS)
+export CARDINAL_TOKEN="<strong-random-token>"
+cardinal cluster serve -p 2375 --tls-cert node.pem --tls-key node-key.pem --tls-ca ca.pem
 
 # Или запустить API-сервер автоматически при init/join
 cardinal cluster init --name prod --serve

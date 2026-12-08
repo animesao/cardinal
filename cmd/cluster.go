@@ -408,7 +408,7 @@ func shortID(id string) string {
 func clusterServe(args []string) {
 	fs := flag.NewFlagSet("cluster serve", flag.ContinueOnError)
 	port := fs.Int("p", 2375, "API port")
-	host := fs.String("H", "127.0.0.1", "API host (external addresses require --token or CARDINAL_TOKEN)")
+	host := fs.String("H", "127.0.0.1", "API host (a token is required on every bind)")
 	token := fs.String("token", "", "API authentication token (or CARDINAL_TOKEN env)")
 	tlsCert := fs.String("tls-cert", "", "Cluster node certificate (PEM)")
 	tlsKey := fs.String("tls-key", "", "Cluster node private key (PEM)")

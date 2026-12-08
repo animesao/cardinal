@@ -83,7 +83,8 @@ cardinal cluster leave
 Нужен на каждой ноде, которая должна запускать контейнеры по заданию планировщика.
 
 ```
-cardinal cluster serve -p 2375 -H 0.0.0.0 --token '<strong-random-token>'
+cardinal cluster serve -p 2375 -H 0.0.0.0 --token '<strong-random-token>' \
+  --tls-cert node.pem --tls-key node-key.pem --tls-ca ca.pem
 ```
 
 API-сервер обрабатывает:

@@ -27,7 +27,7 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 
 ### D-02 — `serve` token requirement
 
-- **Status:** Resolved (2.4.14 remediation).
+- **Status:** Resolved (2.4.14 remediation; examples fixed in post-2.5.0 docs pass).
 - **Documents:** `docs/COMMANDS.md`, `docs/en/commands.md`, and
   `docs/ru/commands.md` say a token is required only for external binds.
 - **Code:** `internal/api/server.go` refuses to serve without a token on every
@@ -37,11 +37,12 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 - **Impact:** a user may start `cardinal serve` without a token and get an
   unexpected startup failure, or assume loopback is unauthenticated.
 - **Action:** state that a token is mandatory on every bind and loopback is
-  included.
+  included. Done: the examples in `commands.md`, `usage.md`, and `cluster.md`
+  now set `CARDINAL_TOKEN`, and cluster examples include the mutual-TLS flags.
 
 ### D-03 — `SECURITY.md` seccomp/AppArmor status
 
-- **Status:** Resolved (2.4.14 remediation).
+- **Status:** Resolved (2.4.14 remediation; re-checked 2026-12-07).
 - **Document:** `SECURITY.md` says JSON profiles ship and overrides are
   accepted, but the filters are "not yet applied".
 - **Code:** the default seccomp profile **is** applied in
@@ -65,7 +66,7 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 
 ### D-05 — `TODO-SECURITY.md` item 2 checkbox
 
-- **Status:** Resolved (2.4.14 remediation).
+- **Status:** Resolved (no unchecked item remains; re-checked 2026-12-07).
 - **Document:** item 2 is unchecked but its own text says the default seccomp
   filter is wired in `InitContainer`, with tests.
 - **Code:** the implementation and tests exist.
@@ -94,17 +95,20 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 
 ### D-08 — README version blocks are outside the generic marker check
 
-- **Status:** Open check gap; the README version values currently match `2.4.14` (rechecked 2026-12-07).
+- **Status:** Resolved in post-2.5.0 docs pass. `scripts/sync-docs-version.sh` now
+  scans every tracked README that has a version marker (root, `docs/`, and
+  `contrib/*`); `--check` fails on a stale value. Four files (`docs/README.md`,
+  three `contrib/*/README.md`) had been stuck on `2.4.10` and are now synced.
+  Before this fix the scan skipped every file named `README.md`.
 - **Documents:** the top `cardinal-version` block in `README.md`,
   `docs/README.md`, and `contrib/gentoo/README.md`, `contrib/nix/README.md`,
   `contrib/void/README.md`.
 - **Gate:** `scripts/sync-docs-version.sh` excludes basenames `README.md` from
   the generic marker scan. `--check` validates the root README badge and release
   block, but not these top marker blocks.
-- **Impact:** a future `VERSION` bump can leave the first visible version line
-  stale without failing CI.
-- **Action:** either drop the redundant blocks from READMEs or add a
-  README-aware check. Until then, update them manually on release.
+- **Impact (before the fix):** a future `VERSION` bump could leave the first
+  visible version line stale without failing CI.
+- **Action:** done (see Status).
 
 ### D-09 — Root help says "read-only remote mode"
 
@@ -236,6 +240,23 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 - **Impact:** a Bearer token sent over plain HTTP is visible on the network.
 - **Action:** document TLS for any non-loopback deployment; consider requiring
   TLS for external binds.
+
+### T-12 — `--token` puts the secret in the process list
+
+- **Status:** Mitigated (post-2.5.0 docs pass). `cardinal serve --token` prints a
+  warning and the help text prefers `CARDINAL_TOKEN`. The flag is kept for
+  compatibility with existing scripts. `cluster serve` and `cluster join` still
+  accept `--token` without a warning.
+- **Evidence:** `cmd/serve.go`, `cmd/cluster.go`.
+- **Action:** add the same warning to the cluster commands; remove the flag in a
+  future major release.
+
+### T-13 — `serve on` writes a unit even without a token
+
+- **Status:** Resolved (post-2.5.0 docs pass). `serveOn` refuses to install the unit
+  when no token is given (`--token` or `CARDINAL_TOKEN`); before the fix the
+  unit would restart every 5 seconds with the API refusing to start.
+- **Evidence:** `cmd/serve.go` (`serveOn`).
 
 ## Static audit warnings (current)
 

@@ -43,12 +43,15 @@ func Serve(args []string) {
 	port := fs.Int("p", 2375, "API port")
 	host := fs.String("H", "127.0.0.1", "API host (a token via --token or CARDINAL_TOKEN is required on every bind)")
 	daemon := fs.Bool("d", false, "Run as daemon (background)")
-	token := fs.String("token", "", "Authentication token (or CARDINAL_TOKEN env)")
+	token := fs.String("token", "", "Authentication token (prefer CARDINAL_TOKEN: a flag is visible in ps)")
 	certFile := fs.String("tls-cert", "", "TLS certificate file (requires --tls-key)")
 	keyFile := fs.String("tls-key", "", "TLS private key file (requires --tls-cert)")
 	clientCA := fs.String("tls-client-ca", "", "Require client certificates signed by this CA (cluster mTLS)")
 
 	mustParse(fs, args, "serve")
+	if *token != "" {
+		fmt.Fprintln(os.Stderr, "warning: --token is visible to other users in the process list (ps); set CARDINAL_TOKEN instead")
+	}
 
 	// Handle subcommands: on / off
 	if len(fs.Args()) > 0 {
@@ -179,6 +182,13 @@ func serveOn(port int, host, token, certFile, keyFile string) {
 	tokenVal := token
 	if tokenVal == "" {
 		tokenVal = os.Getenv("CARDINAL_TOKEN")
+	}
+	// Without a token the unit would restart forever (Restart=always) with the
+	// API refusing to start, so refuse here instead of installing it.
+	if tokenVal == "" {
+		fmt.Fprintf(os.Stderr, "Error: a token is required (--token or CARDINAL_TOKEN); not installing the service\n")
+		exitFunc(1)
+		return
 	}
 
 	unit := fmt.Sprintf(cardinalServeServiceUnit, path, host, port, tlsArgs, tokenVal)

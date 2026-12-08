@@ -22,14 +22,21 @@ cleanup() {
 }
 trap cleanup 0 1 2 3 15
 
-# Skip README/CHANGELOG here — they get dedicated markers below.
-find "$ROOT" -type f -name '*.md' \
-    -not -path "$ROOT/.git/*" \
-    -not -path "$ROOT/vendor/*" \
-    -not -path "$ROOT/node_modules/*" \
-    -not -name 'README.md' \
-    -not -name 'CHANGELOG.md' \
-    -print > "$FILES" 2>/dev/null || true
+# Tracked Markdown only: untracked working drafts are not part of the repo.
+# CHANGELOG has its own current-release marker below. Every README (root,
+# docs/, contrib/) with a version block is checked here.
+if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$ROOT" ls-files -- '*.md' \
+        | grep -v -e '^vendor/' -e '^node_modules/' -e '^CHANGELOG\.md$' \
+        | sed "s|^|$ROOT/|" > "$FILES"
+else
+    find "$ROOT" -type f -name '*.md' \
+        -not -path "$ROOT/.git/*" \
+        -not -path "$ROOT/vendor/*" \
+        -not -path "$ROOT/node_modules/*" \
+        -not -path "$ROOT/CHANGELOG.md" \
+        -print > "$FILES" 2>/dev/null || true
+fi
 
 # --- helpers ---------------------------------------------------------------
 
@@ -88,9 +95,19 @@ SYNC_VERSION_AWK='
   !inside { print }
 '
 
+# A README without the marker is an informal file (for example a folder index);
+# only READMEs that opt in with the marker are versioned.
+is_unmarked_readme() {
+    case "${1##*/}" in
+        README.md) [ "$(count_marker "$1" '<!-- cardinal-version:start -->')" -eq 0 ] ;;
+        *) return 1 ;;
+    esac
+}
+
 sync_version_marker() {
     path=$1
     rel=${path#"$ROOT/"}
+    if is_unmarked_readme "$path"; then return 0; fi
     sc=$(count_marker "$path" '<!-- cardinal-version:start -->')
     ec=$(count_marker "$path" '<!-- cardinal-version:end -->')
 
@@ -125,6 +142,7 @@ sync_version_marker() {
 check_version_marker() {
     path=$1
     rel=${path#"$ROOT/"}
+    if is_unmarked_readme "$path"; then return 0; fi
     check_single_pair "$path" \
         '<!-- cardinal-version:start -->' \
         '<!-- cardinal-version:end -->' "$rel" || return 1

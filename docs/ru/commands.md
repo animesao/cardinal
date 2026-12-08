@@ -499,11 +499,12 @@ cardinal down -a
 
 ### `cardinal serve [-p PORT] [-H HOST] [-d] [--token TOKEN] [--tls-cert FILE --tls-key FILE]`
 
-Запустить REST API. По умолчанию `127.0.0.1:2375`; `CARDINAL_HOST` может переопределить host/port, `CARDINAL_TOKEN` — передать token. Token обязателен на любом bind, включая loopback. Для HTTPS передайте одновременно сертификат и приватный ключ.
+Запустить REST API. По умолчанию `127.0.0.1:2375`; `CARDINAL_HOST` может переопределить host/port, `CARDINAL_TOKEN` — передать token. Token обязателен на любом bind, включая loopback. Для HTTPS передайте одновременно сертификат и приватный ключ. Лучше передавать token через `CARDINAL_TOKEN`, а не `--token`: значение флага видно другим пользователям в списке процессов (`ps`).
 
 ```bash
+export CARDINAL_TOKEN="<strong-random-token>"
 cardinal serve
-cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" --tls-cert /etc/cardinal/server.crt --tls-key /etc/cardinal/server.key -d
+cardinal serve -H 0.0.0.0 -p 2375 --tls-cert /etc/cardinal/server.crt --tls-key /etc/cardinal/server.key -d
 ```
 
 ### `cardinal doctor [--strict]` и `cardinal security check [--strict]`
@@ -514,11 +515,6 @@ cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" --tls-cert /etc/card
 cardinal doctor
 cardinal doctor --strict
 cardinal security check
-```
-
-```bash
-cardinal serve
-cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" -d
 ```
 
 ### `cardinal cluster COMMAND`
