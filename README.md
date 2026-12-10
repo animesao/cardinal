@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.5.0`
-**Project release:** `v2.5.0`
+**Documentation version:** `2.5.1`
+**Project release:** `v2.5.1`
 <!-- cardinal-version:end -->
 
 <p align="center">
@@ -9,7 +9,7 @@
 
 <p align="center">
   <!-- cardinal-version-badge:start -->
-  <img src="https://img.shields.io/badge/version-v2.5.0-blue?style=flat-square">
+  <img src="https://img.shields.io/badge/version-v2.5.1-blue?style=flat-square">
   <!-- cardinal-version-badge:end -->
   <img src="https://img.shields.io/badge/go-1.26%2B-00ADD8?style=flat-square&logo=go">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square">
@@ -93,7 +93,7 @@ cardinal stop web && cardinal rm web
 | Channel | What you get | Signature check |
 |---|---|---|
 | `stable` (default) | Latest release from `main`, for example `v2.4.15` | Yes, release signatures are verified |
-| `dev` | `develop` branch built from source with a pinned Go toolchain. Updated more often, may be unstable. Binary reports `v2.5.0-dev+<sha7>` | No, builds from source |
+| `dev` | `develop` branch built from source with a pinned Go toolchain. Updated more often, may be unstable. Binary reports `v2.5.1-dev+<sha7>` | No, builds from source |
 
 On Linux, `install.sh` asks for the channel when a terminal is available (press Enter for `stable`). Without a terminal, for example in CI or cron, it uses `stable`. Set the channel explicitly to skip the prompt:
 
@@ -1028,7 +1028,7 @@ cardinal update --check   # only check whether a new version is available
 ## Changelog
 
 <!-- cardinal-release:start -->
-**v2.5.0** - In development on `develop`; not released yet. So far `develop` has no feature changes beyond 2.4.15, only the version bump. Dev builds report `v2.5.0-dev+<sha7>`. Latest release: **v2.4.15**, see the entry below.
+**v2.5.1** - Planned patch release: adds a Nexa package recipe and pinned Nix inputs; the signed Nexa catalogue still needs separate publication. Latest published release: **v2.5.0**.
 
 **v2.4.15** - Security remediation release for the 2.4.14 audit (token required for `cardinal serve`, plaintext `/cluster/*` refused, registry token realm and redirect checks, audit coverage for container and image operations) and installer channels: `install.ps1 -Channel stable|dev` on Windows and `CARDINAL_CHANNEL=stable|dev` in `install.sh` on Linux (`dev` builds the `develop` branch from source). Binary versions show the branch: `v2.4.15-dev+<sha>` for develop. Known limitation: `/proc/sys` and `/sys` read-only remounts are best-effort on the GitHub-hosted runner.
 

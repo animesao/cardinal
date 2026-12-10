@@ -1,12 +1,12 @@
 # Nexa catalogue package. Install through the Nix-backed Nexa profile,
 # not through the host distribution manager. The flake is pinned to the
-# v2.5.0 source plus a pinned flake.lock (not to a moving branch/tag).
+# v2.5.1 source plus a pinned flake.lock (not to a moving branch/tag).
 schema = 1
 
 [package]
 id = "cardinal"
 name = "Cardinal"
-version = "2.5.0"
+version = "2.5.1"
 description = "Daemonless Linux OCI container runtime"
 license = "Apache-2.0"
 homepage = "https://github.com/animesao/cardinal"
@@ -21,7 +21,7 @@ channel = "testing"
 
 [build]
 backend = "nix"
-flake = "github:animesao/cardinal/497f53779d4e734fe371ecb495613cb22e5b2df3"
+flake = "github:animesao/cardinal/09189a45c3c8b028639803bc72c67abd7c1b2c15"
 attribute = "cardinal"
 
 [metadata]
