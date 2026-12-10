@@ -156,6 +156,21 @@ jobs:
         # which we do want to block a release.
         run: bash scripts/audit.sh
 
+  nexa-manifest-validate:
+    name: Nexa upstream manifest validation
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Validate with pinned Nexa source
+        run: |
+          git init -q /tmp/nexa
+          git -C /tmp/nexa remote add origin https://github.com/animesao/nexa.git
+          git -C /tmp/nexa fetch -q --depth 1 origin c06352d7f69af68823196dee24372093da055550
+          git -C /tmp/nexa checkout -q --detach FETCH_HEAD
+          cargo run --manifest-path /tmp/nexa/Cargo.toml -p nexa-cli --bin nexa -- publish validate "$PWD/contrib/nexa/package.toml"
+
   nexa-nix-build:
     name: Nexa pinned flake build (x86_64)
     runs-on: ubuntu-latest
