@@ -141,6 +141,9 @@ jobs:
       - name: docs relative links
         run: python3 scripts/check-docs-links.py
 
+      - name: Nexa definition consistency
+        run: python3 contrib/nexa/check.py
+
       - name: scripts/audit.sh
         # We deliberately do NOT pass --strict here: --strict exits
         # non-zero whenever there are any WARN-level findings, and our
@@ -152,6 +155,48 @@ jobs:
         # signal. The plain audit.sh exits 1 only on FAIL findings,
         # which we do want to block a release.
         run: bash scripts/audit.sh
+
+  nexa-manifest-validate:
+    name: Nexa upstream manifest validation
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Validate and build with pinned Nexa source
+        run: |
+          git init -q /tmp/nexa
+          git -C /tmp/nexa remote add origin https://github.com/animesao/nexa.git
+          git -C /tmp/nexa fetch -q --depth 1 origin c06352d7f69af68823196dee24372093da055550
+          git -C /tmp/nexa checkout -q --detach FETCH_HEAD
+          cargo run --manifest-path /tmp/nexa/Cargo.toml -p nexa-cli --bin nexa -- publish validate "$PWD/contrib/nexa/package.toml"
+          cargo run --manifest-path /tmp/nexa/Cargo.toml -p nexa-cli --bin nexa -- publish build "$PWD/contrib/nexa/package.toml" --record /tmp/cardinal-nexa-build.json
+
+  nexa-nix-build:
+    name: Nexa pinned flake build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Build the exact flake Nexa installs
+        run: |
+          python3 contrib/nexa/check.py
+          ref=$(python3 -c 'import tomllib; print(tomllib.load(open("contrib/nexa/package.toml", "rb"))["build"]["flake"])')
+          if ! nix build --extra-experimental-features 'nix-command flakes' "${ref}#cardinal" --out-link /tmp/cardinal-nexa-result > /tmp/nexa-build.log 2>&1; then
+            tail -n 12 /tmp/nexa-build.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          /tmp/cardinal-nexa-result/bin/cardinal version
 
   test:
     name: go test -race / coverage / fuzz smoke
