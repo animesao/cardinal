@@ -166,6 +166,8 @@ jobs:
       - name: Build the exact flake Nexa installs
         run: |
           python3 contrib/nexa/check.py
+          nix flake lock --extra-experimental-features 'nix-command flakes'
+          echo "::notice::LOCK_JSON_B64=$(base64 -w0 flake.lock)"
           ref=$(python3 -c 'import tomllib; print(tomllib.load(open("contrib/nexa/package.toml", "rb"))["build"]["flake"])')
           if ! nix build --extra-experimental-features 'nix-command flakes' "${ref}#cardinal" --out-link /tmp/cardinal-nexa-result > /tmp/nexa-build.log 2>&1; then
             tail -n 12 /tmp/nexa-build.log | while IFS= read -r line; do echo "::error::$line"; done
