@@ -21,7 +21,7 @@ channel = "testing"
 
 [build]
 backend = "nix"
-flake = "github:animesao/cardinal/682de48b99a0fc28d53ee05492904dfa28521366"
+flake = "github:animesao/cardinal/497f53779d4e734fe371ecb495613cb22e5b2df3"
 attribute = "cardinal"
 
 [metadata]

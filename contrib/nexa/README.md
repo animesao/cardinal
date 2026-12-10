@@ -24,7 +24,7 @@ Nexa's publication validation may require locked build inputs.
 ```sh
 python3 contrib/nexa/check.py
 # On a host with Nix and network access:
-nix build 'github:animesao/cardinal/682de48b99a0fc28d53ee05492904dfa28521366#cardinal'
+nix build 'github:animesao/cardinal/497f53779d4e734fe371ecb495613cb22e5b2df3#cardinal'
 ./result/bin/cardinal version
 # On a host with Nexa:
 nexa publish validate contrib/nexa/package.toml
