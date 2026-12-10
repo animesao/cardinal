@@ -15,8 +15,10 @@ including on non-NixOS distributions; Nexa alone is not enough.
 The recipe uses the existing repository-root `flake.nix` and its `cardinal`
 package output. The pinned revision includes the 2.5.0 release source plus
 a `flake.lock` added after the release tag; it is not the tag commit itself.
-That lock pins `nixpkgs`, `flake-utils` and their dependencies. A Nix build
-and Nexa's publication validation must still pass before publication.
+That lock pins `nixpkgs`, `flake-utils` and their dependencies. CI verifies
+Nix builds on x86_64 and aarch64 and runs `nexa publish validate` and
+`nexa publish build` on x86_64. A signed catalogue publication and a real
+client-side `nexa install` are still required before calling it available.
 
 ## Verify before publishing
 
