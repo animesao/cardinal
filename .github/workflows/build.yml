@@ -141,6 +141,9 @@ jobs:
       - name: docs relative links
         run: python3 scripts/check-docs-links.py
 
+      - name: Nexa definition consistency
+        run: python3 contrib/nexa/check.py
+
       - name: scripts/audit.sh
         # We deliberately do NOT pass --strict here: --strict exits
         # non-zero whenever there are any WARN-level findings, and our
@@ -152,6 +155,20 @@ jobs:
         # signal. The plain audit.sh exits 1 only on FAIL findings,
         # which we do want to block a release.
         run: bash scripts/audit.sh
+
+  nexa-nix-build:
+    name: Nexa pinned flake build (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Build the exact flake Nexa installs
+        run: |
+          python3 contrib/nexa/check.py
+          ref=$(python3 -c 'import tomllib; print(tomllib.load(open("contrib/nexa/package.toml", "rb"))["build"]["flake"])')
+          nix build --extra-experimental-features 'nix-command flakes' "${ref}#cardinal" --out-link /tmp/cardinal-nexa-result
+          /tmp/cardinal-nexa-result/bin/cardinal version
 
   test:
     name: go test -race / coverage / fuzz smoke
