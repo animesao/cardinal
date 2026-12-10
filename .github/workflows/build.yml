@@ -174,9 +174,17 @@ jobs:
           cargo run --manifest-path /tmp/nexa/Cargo.toml -p nexa-cli --bin nexa -- publish build "$PWD/contrib/nexa/package.toml" --record /tmp/cardinal-nexa-build.json
 
   nexa-nix-build:
-    name: Nexa pinned flake build (x86_64)
-    runs-on: ubuntu-latest
+    name: Nexa pinned flake build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
