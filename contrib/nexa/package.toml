@@ -1,6 +1,6 @@
 # Nexa catalogue package. Install through the Nix-backed Nexa profile,
 # not through the host distribution manager. The flake is pinned to the
-# upstream v2.5.0 release commit (not to a moving branch/tag).
+# v2.5.0 source plus a pinned flake.lock (not to a moving branch/tag).
 schema = 1
 
 [package]
