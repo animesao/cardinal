@@ -5,6 +5,20 @@
 
 ## Unreleased
 
+## 2.5.1 (planned; publish after merge)
+
+### Added
+
+- Nexa package recipe (`cardinal`) using a pinned Nix flake and lock file; CI
+  validates and builds the recipe with Nexa, and builds the flake on Linux
+  x86_64 and aarch64. This does not publish a signed Nexa catalogue; users
+  cannot install the package via `nexa install` until a catalogue publishes it.
+
+### Notes
+
+- No container runtime behavior changes from 2.5.0. The Nexa build path needs
+  Nix on the target system, even on non-NixOS Linux distributions.
+
 ## 2.5.0 (2026-12-07)
 
 ### Changed
@@ -896,7 +910,7 @@
 - Accept canonical and compatibility JSON field names for startup scripts.
 
 <!-- cardinal-current-release:start -->
-> Version on this branch: **v2.5.0**. Release notes below are maintained manually; on `develop` this is the next version, not yet released.
+> Version on this branch: **v2.5.1**. Release notes below are maintained manually; on `develop` this is the next version, not yet released.
 <!-- cardinal-current-release:end -->
 
 ## 1.25.3 (2026-08-17)

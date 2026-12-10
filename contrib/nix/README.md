@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.4.10`
-**Project release:** `v2.4.10`
+**Documentation version:** `2.5.1`
+**Project release:** `v2.5.1`
 <!-- cardinal-version:end -->
 
 # Nix / NixOS packaging for `cardinal`
