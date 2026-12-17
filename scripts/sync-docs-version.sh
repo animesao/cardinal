@@ -22,7 +22,9 @@ cleanup() {
 }
 trap cleanup 0 1 2 3 15
 
-# Skip README/CHANGELOG here — they get dedicated markers below.
+# README files are handled separately below: only READMEs that actually
+# carry a cardinal-version marker participate. The root README also has
+# dedicated badge/release markers, which are checked independently.
 find "$ROOT" -type f -name '*.md' \
     -not -path "$ROOT/.git/*" \
     -not -path "$ROOT/vendor/*" \
@@ -30,6 +32,13 @@ find "$ROOT" -type f -name '*.md' \
     -not -name 'README.md' \
     -not -name 'CHANGELOG.md' \
     -print > "$FILES" 2>/dev/null || true
+README_FILES=$(mktemp)
+find "$ROOT" -type f -name 'README.md' \
+    -not -path "$ROOT/.git/*" \
+    -not -path "$ROOT/vendor/*" \
+    -not -path "$ROOT/node_modules/*" \
+    -exec grep -lF '<!-- cardinal-version:start -->' {} + > "$README_FILES" 2>/dev/null || true
+TMP_PATHS="$TMP_PATHS $README_FILES"
 
 # --- helpers ---------------------------------------------------------------
 
@@ -255,6 +264,15 @@ while IFS= read -r path; do
         check_version_marker "$path" || status=1
     fi
 done < "$FILES"
+
+while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if [ "$mode" = update ]; then
+        sync_version_marker "$path" || status=1
+    else
+        check_version_marker "$path" || status=1
+    fi
+done < "$README_FILES"
 
 if [ "$mode" = update ]; then
     sync_readme_version_badge      || status=1

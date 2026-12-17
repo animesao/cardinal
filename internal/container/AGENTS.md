@@ -41,8 +41,11 @@ in-namespace init process. It is not a user-facing command.
   run in sequence on one host.
 - `Start` takes `lifecycleMu`; `Save` takes `dataMu`. Do not hold one while
   calling code that takes the other unless the existing path already does.
-- Container JSON has no cross-process lock. The supported model is a single
-  writer; see `T-01` in [`known-issues.md`](../../docs/status/known-issues.md).
+- `Save` and `DeleteState` take an advisory per-container `flock` and compare
+  the on-disk canonical state hash with the hash observed by `Load`/the last
+  successful `Save`. A stale writer fails instead of silently overwriting newer
+  JSON. This is conflict detection, not a transaction around external lifecycle
+  side effects; see `T-01` in [`known-issues.md`](../../docs/status/known-issues.md).
 
 ## Security invariants
 

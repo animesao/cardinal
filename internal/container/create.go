@@ -123,12 +123,12 @@ func New(img *image.Image, opts CreateOpts) *Container {
 func Load(id string) (*Container, error) {
 	path := state.ContainerPath(id)
 	if state.FileExists(path) {
-		var c Container
-		if err := state.ReadJSON(path, &c); err != nil {
+		c, err := readContainerState(path)
+		if err != nil {
 			return nil, err
 		}
-		normalizeLoadedState(&c)
-		return &c, nil
+		normalizeLoadedState(c)
+		return c, nil
 	}
 
 	entries, err := os.ReadDir(state.ContainersDir())
@@ -136,25 +136,31 @@ func Load(id string) (*Container, error) {
 		return nil, fmt.Errorf("container %s not found", id)
 	}
 	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
 		name := strings.TrimSuffix(e.Name(), ".json")
 		if strings.HasPrefix(name, id) {
-			var c Container
-			if err := state.ReadJSON(filepath.Join(state.ContainersDir(), e.Name()), &c); err != nil {
+			c, err := readContainerState(filepath.Join(state.ContainersDir(), e.Name()))
+			if err != nil {
 				return nil, err
 			}
-			normalizeLoadedState(&c)
-			return &c, nil
+			normalizeLoadedState(c)
+			return c, nil
 		}
 	}
 	// Fallback: look up by name
 	for _, e := range entries {
-		var c Container
-		if err := state.ReadJSON(filepath.Join(state.ContainersDir(), e.Name()), &c); err != nil {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		c, err := readContainerState(filepath.Join(state.ContainersDir(), e.Name()))
+		if err != nil {
 			continue
 		}
 		if c.Name == id {
-			normalizeLoadedState(&c)
-			return &c, nil
+			normalizeLoadedState(c)
+			return c, nil
 		}
 	}
 	return nil, fmt.Errorf("container %s not found", id)

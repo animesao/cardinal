@@ -379,7 +379,7 @@ cardinal serve off | status
 
 # Diagnostics, system and maintenance
 cardinal doctor [--strict]
-cardinal security check                  # same as doctor --strict
+cardinal security check                  # security-focused subset; add --strict to fail on warnings
 cardinal info
 cardinal events [--since 2026-10-04T00:00:00Z]
 cardinal system df

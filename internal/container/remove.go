@@ -66,6 +66,14 @@ func (c *Container) remove(force bool) error {
 		}
 	}
 
+	// Delete the persisted state before removing any resources. The revision
+	// check can reject a stale Remove; in that case, leave overlays and network
+	// resources untouched rather than tearing down resources belonging to a
+	// newer state revision.
+	if err := c.DeleteState(); err != nil {
+		return fmt.Errorf("delete container state: %w", err)
+	}
+
 	// console-serve can outlive the container state; never leak it.
 	c.killConsoleServe()
 	c.cleanupRootlessPorts()
@@ -80,9 +88,6 @@ func (c *Container) remove(force bool) error {
 	}
 	os.Remove(c.LogFile())
 	os.Remove(state.ConsolePath(c.ID))
-	if err := c.DeleteState(); err != nil {
-		return fmt.Errorf("delete container state: %w", err)
-	}
 	EmitEvent(EventDestroy, c)
 
 	return nil

@@ -2,6 +2,15 @@
 > superseded by `docs/status/security-audit-2.4.14.md`. Statements about
 > seccomp ("fails closed until the BPF compiler lands") are no longer true:
 > the default profile is applied and only custom profiles are refused.
+>
+> **Current local check (2026-12-17):** `bash scripts/audit.sh` exited 0 with
+> 0 FAIL and 3 WARN in this environment: placeholder-looking password text in
+> documentation, no `coverage.out` newer than 24 hours, and Go module tidy
+> skipped because Go is not installed. The previous ambiguous `SYS_MODULE`
+> string-search warning was replaced with a check of the canonical policy map;
+> this does not replace Go tests or runtime verification. This is an
+> environment-specific observation, not a substitute for CI; rerun the script
+> before using it as current release evidence.
 
 <!-- cardinal-version:start -->
 **Documentation version:** `2.5.1`

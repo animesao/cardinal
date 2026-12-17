@@ -528,6 +528,13 @@ cardinal run -d --user 1000:1000 --cap-drop ALL --no-new-privs IMAGE[:TAG] COMMA
 cardinal run -d --readonly IMAGE[:TAG] COMMAND
 ```
 
+**Security note:** without `--user`, the container process runs as UID 0, and
+there is no user namespace by default. Container UID 0 is therefore host UID 0;
+capability dropping and seccomp reduce risk but do not provide VM-equivalent
+isolation. Prefer an image-supported non-root identity, for example
+`--user 1000:1000`. `--allow-root` only acknowledges an explicit root request;
+it does not add isolation.
+
 Add only the capabilities that the application requires:
 
 ```bash
