@@ -22,7 +22,7 @@
 #>
 param(
     [string]$InstallDir = "$env:USERPROFILE\.cardinal\bin",
-    [string]$GoVersion = "1.26.11",
+    [string]$GoVersion = "1.26.12",
     [ValidateSet("stable", "dev")][string]$Channel,
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+$')][string]$Version = "v2.4.15",
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._/-]*$')][string]$Branch = "develop",

@@ -7,6 +7,10 @@
 
 ## 2.5.1 (planned; publish after merge)
 
+### Security
+
+- Pin Go 1.26.12 across the module, CI, installers, and package builds after CI's Go 1.26.11 vulnerability scan reported reachable `net/http` standard-library call paths.
+
 ### Added
 
 - Nexa package recipe (`cardinal`) using a pinned Nix flake and lock file; CI

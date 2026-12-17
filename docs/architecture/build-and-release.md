@@ -11,11 +11,8 @@ commands so a future maintainer can re-run them.
 
 ## Toolchain
 
-- `go.mod` declares `go 1.26.0`.
-- `go.mod`/CI pin toolchain `1.26.11`. Go 1.26.11 is the first release with the
-  `net/http` and `go` command security fixes that `govulncheck` reports for
-  1.26.10 (Go release notes, 2026-11-10). Earlier pins carried the
-  `crypto/x509` fix (1.26.10) and the `net/http` fixes of 1.26.9.
+- `go.mod` declares `go 1.26.12`; CI, installers, and package builds pin the same patch.
+- The pin was advanced from 1.26.11 after the 2026-12-17 CI `govulncheck` scan reported reachable `net/http` standard-library call paths. Keep the toolchain on a patched release and verify the next scan before declaring the finding resolved.
 - `VERSION` is the release source of truth. Current value: `2.4.11`.
 - The module is `cardinal`; the entry point is `main.go` → `cmd.Execute()`.
 - Runtime packages are Linux-only (`//go:build linux`). Windows and macOS
