@@ -1028,7 +1028,7 @@ cardinal update --check   # only check whether a new version is available
 ## Changelog
 
 <!-- cardinal-release:start -->
-**v2.5.1** - Planned patch release: adds a Nexa package recipe and pinned Nix inputs; the signed Nexa catalogue still needs separate publication. Latest published release: **v2.5.0**.
+**v2.5.1 (2026-12-17)** - Security/toolchain update to Go 1.26.12; adds a Nexa package recipe and pinned Nix inputs; hardens concurrent container state writes and atomic image-layer caching. The signed Nexa catalogue still needs separate publication. Latest release: **v2.5.1**.
 
 **v2.4.15** - Security remediation release for the 2.4.14 audit (token required for `cardinal serve`, plaintext `/cluster/*` refused, registry token realm and redirect checks, audit coverage for container and image operations) and installer channels: `install.ps1 -Channel stable|dev` on Windows and `CARDINAL_CHANNEL=stable|dev` in `install.sh` on Linux (`dev` builds the `develop` branch from source). Binary versions show the branch: `v2.4.15-dev+<sha>` for develop. Known limitation: `/proc/sys` and `/sys` read-only remounts are best-effort on the GitHub-hosted runner.
 

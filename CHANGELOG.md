@@ -1,15 +1,17 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.5.0`
-**Project release:** `v2.5.0`
+**Documentation version:** `2.5.1`
+**Project release:** `v2.5.1`
 <!-- cardinal-version:end -->
 
 ## Unreleased
 
-## 2.5.1 (planned; publish after merge)
+## 2.5.1 (2026-12-17)
 
 ### Security
 
 - Pin Go 1.26.12 across the module, CI, installers, and package builds after CI's Go 1.26.11 vulnerability scan reported reachable `net/http` standard-library call paths.
+- Serialize container state updates with per-container advisory locks and optimistic revision checks; stale writes and deletes now fail rather than silently overwriting newer state.
+- Publish image layers atomically under digest locks, verify content integrity, and recover from corrupt cache entries.
 
 ### Added
 
