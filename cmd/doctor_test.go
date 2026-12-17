@@ -4,8 +4,19 @@ package cmd
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
+
+func TestCheckContainerUserNamespaceWarnsAboutHostRoot(t *testing.T) {
+	check := checkContainerUserNamespace()
+	if check.name != "container user namespace" || check.status != diagnosticWarn {
+		t.Fatalf("container user namespace check = %#v, want WARN", check)
+	}
+	if !strings.Contains(check.detail, "host UID 0") || !strings.Contains(check.detail, "--user UID:GID") {
+		t.Fatalf("container user namespace detail is not actionable: %q", check.detail)
+	}
+}
 
 func TestDiagnosticsFailed(t *testing.T) {
 	checks := []diagnostic{

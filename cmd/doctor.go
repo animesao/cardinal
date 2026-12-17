@@ -59,7 +59,7 @@ func Security(args []string) {
 		securityChecks := make([]diagnostic, 0, len(checks))
 		for _, check := range checks {
 			switch check.name {
-			case "platform", "user", "data directory", "API exposure":
+			case "platform", "user", "container user namespace", "data directory", "API exposure":
 				securityChecks = append(securityChecks, check)
 			default:
 				if strings.HasPrefix(check.name, "rootless") {
@@ -85,6 +85,7 @@ func collectDiagnostics() []diagnostic {
 	if os.Getuid() == 0 {
 		checks[1] = diagnostic{name: "user", status: diagnosticWarn, detail: "running as root; prefer a dedicated rootless account"}
 	}
+	checks = append(checks, checkContainerUserNamespace())
 
 	checks = append(checks, checkDataDirectory()...)
 	checks = append(checks, checkRequiredCommands()...)
@@ -94,6 +95,17 @@ func collectDiagnostics() []diagnostic {
 	checks = append(checks, checkStorageDrivers()...)
 	checks = append(checks, checkAPIConfiguration()...)
 	return checks
+}
+
+// checkContainerUserNamespace reports the actual default container identity
+// model, not whether the host merely exposes user-namespace support. The
+// runtime does not currently map container IDs into a user namespace.
+func checkContainerUserNamespace() diagnostic {
+	return diagnostic{
+		name:   "container user namespace",
+		status: diagnosticWarn,
+		detail: "not enabled: containers without --user run as host UID 0; use --user UID:GID where supported",
+	}
 }
 
 func checkStorageDrivers() []diagnostic {

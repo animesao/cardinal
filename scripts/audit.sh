@@ -171,14 +171,14 @@ else
 	fail "no no_new_privs handling"
 fi
 
-# Look for capability drop context, not just bare mentions.
-if grep -rqE '(Drop|dropCapabilities|dropCaps)[^\n]*SYS_ADMIN|SYS_ADMIN[^\n]*(Drop|drop)' \
-		internal/container/ 2>/dev/null; then
-	pass "dangerous capabilities being dropped (SYS_ADMIN / SYS_MODULE in drop context)"
-elif grep -rqE 'SYS_MODULE' internal/container/ 2>/dev/null; then
-	warn "SYS_MODULE mentioned but not clearly in a drop list — manual review"
+# The runtime drops every capability absent from requestedCapabilities() from
+# both effective/permitted and bounding sets. Verify the policy's canonical
+# dangerous-capability entries instead of searching comments for nearby words.
+if grep -qE '"SYS_ADMIN"[[:space:]]*:[[:space:]]*\{\}' internal/container/security_policy.go \
+		&& grep -qE '"SYS_MODULE"[[:space:]]*:[[:space:]]*\{\}' internal/container/security_policy.go; then
+	pass "SYS_ADMIN and SYS_MODULE are blocklisted by runtime policy"
 else
-	fail "no SYS_ADMIN / SYS_MODULE drop"
+	fail "missing SYS_ADMIN / SYS_MODULE from runtime dangerous-capability policy"
 fi
 
 if grep -rqE 'IsProtectedHostPath|isProtectedHostPath|protectedHostPath' internal/container/ 2>/dev/null; then

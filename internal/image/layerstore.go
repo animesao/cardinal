@@ -8,14 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"cardinal/internal/state"
 )
 
 // EnsureLayer stores a layer file in the shared content-addressable cache.
-// Returns the sha256 digest and size. If the layer already exists, it's a no-op.
+// Returns the sha256 digest and size. Cache replacement is serialized and
+// atomic, so readers never observe a partially copied layer.
 func EnsureLayer(layerPath string) (digest string, size int, err error) {
-	// Compute hash
 	f, err := os.Open(layerPath)
 	if err != nil {
 		return "", 0, fmt.Errorf("open layer: %w", err)
@@ -30,41 +31,90 @@ func EnsureLayer(layerPath string) (digest string, size int, err error) {
 	if err := f.Close(); err != nil {
 		return "", 0, fmt.Errorf("close layer: %w", err)
 	}
-
-	hash := hex.EncodeToString(h.Sum(nil))
-	digest = "sha256:" + hash
+	digest = "sha256:" + hex.EncodeToString(h.Sum(nil))
 	size = int(n)
 
-	// Check if already cached
 	cachePath := state.LayerPath(digest)
-	if state.FileExists(cachePath) {
-		return digest, size, nil
-	}
-
-	// Copy to cache
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0700); err != nil {
 		return "", 0, err
 	}
 	if err := os.Chmod(filepath.Dir(cachePath), 0700); err != nil {
 		return "", 0, err
 	}
+	lock, err := os.OpenFile(cachePath+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return "", 0, fmt.Errorf("open layer cache lock: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := lock.Chmod(0600); err != nil {
+		return "", 0, fmt.Errorf("secure layer cache lock: %w", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return "", 0, fmt.Errorf("lock layer cache: %w", err)
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+
+	if cached, err := os.Open(cachePath); err == nil {
+		cachedHash := sha256.New()
+		_, hashErr := io.Copy(cachedHash, cached)
+		closeErr := cached.Close()
+		if hashErr == nil && closeErr == nil && hex.EncodeToString(cachedHash.Sum(nil)) == strings.TrimPrefix(digest, "sha256:") {
+			return digest, size, nil
+		}
+	}
+
 	src, err := os.Open(layerPath)
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("reopen layer: %w", err)
 	}
 	defer func() { _ = src.Close() }()
-
-	dst, err := os.OpenFile(cachePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	tmp, err := os.CreateTemp(filepath.Dir(cachePath), ".layer-cache-*")
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("create layer cache temporary file: %w", err)
 	}
-	defer func() { _ = dst.Close() }()
-
-	if _, err := io.Copy(dst, src); err != nil {
-		return "", 0, err
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("secure temporary layer: %w", err)
 	}
-
+	copyHash := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, copyHash), src); err != nil {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("copy layer into cache: %w", err)
+	}
+	if hex.EncodeToString(copyHash.Sum(nil)) != strings.TrimPrefix(digest, "sha256:") {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("layer changed while being cached")
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("sync cached layer: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, fmt.Errorf("close cached layer: %w", err)
+	}
+	if err := os.Rename(tmpPath, cachePath); err != nil {
+		return "", 0, fmt.Errorf("publish cached layer: %w", err)
+	}
 	return digest, size, nil
+}
+
+// VerifyLayerDigest confirms that path contains the bytes named by digest.
+func VerifyLayerDigest(path, digest string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("hash layer: %w", err)
+	}
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != digest {
+		return fmt.Errorf("layer digest mismatch: expected %s, got %s", digest, got)
+	}
+	return nil
 }
 
 // ResolveLayer returns the path to the cached layer file for the given digest.
@@ -80,8 +130,10 @@ func ResolveLayer(digest string) string {
 // ResolveLayerByIndex resolves a layer from an image directory.
 // Checks cache first, then falls back to local image dir.
 func ResolveLayerByIndex(name, tag string, index int, digest string) string {
-	// First check shared cache
-	if p := ResolveLayer(digest); p != "" {
+	// Use the shared cache only when its content still matches the requested
+	// digest. A truncated/corrupted cache entry must not shadow the durable
+	// per-image copy.
+	if p := ResolveLayer(digest); p != "" && VerifyLayerDigest(p, digest) == nil {
 		return p
 	}
 

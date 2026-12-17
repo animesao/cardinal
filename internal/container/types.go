@@ -4,6 +4,7 @@ package container
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -111,6 +112,7 @@ type Container struct {
 	lifecycleMu    sync.Mutex         `json:"-"`
 	dataMu         sync.RWMutex       `json:"-"`
 	cleanupStarted bool               `json:"-"`
+	stateHash      string             `json:"-"` // canonical persisted-state hash from Load/last Save
 }
 
 type SecretMount struct {
@@ -209,11 +211,54 @@ func (c *Container) Save() error {
 	if err := os.Chmod(state.ContainersDir(), 0700); err != nil {
 		return err
 	}
-	return state.WriteJSON(state.ContainerPath(c.ID), c)
+	lock, err := lockContainerState(c.ID)
+	if err != nil {
+		return err
+	}
+	defer unlockContainerState(lock)
+
+	path := state.ContainerPath(c.ID)
+	current, readErr := readContainerState(path)
+	switch {
+	case readErr == nil && c.stateHash == "":
+		return fmt.Errorf("container %s state already exists; refusing an unbased overwrite", c.ID)
+	case readErr == nil && current.stateHash != c.stateHash:
+		return fmt.Errorf("container %s state changed since it was loaded; refusing a stale overwrite", c.ID)
+	case readErr != nil && !os.IsNotExist(readErr):
+		return fmt.Errorf("read current container state: %w", readErr)
+	case os.IsNotExist(readErr) && c.stateHash != "":
+		return fmt.Errorf("container %s state was removed since it was loaded; refusing to recreate it", c.ID)
+	}
+
+	nextHash, err := containerStateHash(c)
+	if err != nil {
+		return err
+	}
+	if err := state.WriteJSON(path, c); err != nil {
+		return err
+	}
+	c.stateHash = nextHash
+	return nil
 }
 
 func (c *Container) DeleteState() error {
-	return os.Remove(state.ContainerPath(c.ID))
+	c.dataMu.Lock()
+	defer c.dataMu.Unlock()
+	lock, err := lockContainerState(c.ID)
+	if err != nil {
+		return err
+	}
+	defer unlockContainerState(lock)
+
+	path := state.ContainerPath(c.ID)
+	current, err := readContainerState(path)
+	if err != nil {
+		return err
+	}
+	if c.stateHash == "" || current.stateHash != c.stateHash {
+		return fmt.Errorf("container %s state changed since it was loaded; refusing stale deletion", c.ID)
+	}
+	return os.Remove(path)
 }
 
 func (c *Container) LogFile() string {

@@ -508,7 +508,7 @@ cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" --tls-cert /etc/card
 
 ### `cardinal doctor [--strict]` и `cardinal security check [--strict]`
 
-Запустить read-only проверки хоста и runtime. Команды проверяют права каталогов, Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites и настройки API. Они не устанавливают пакеты и не запускают/останавливают контейнеры. Код выхода ненулевой при ошибке; `--strict` также считает предупреждения ошибками.
+Запустить read-only проверки хоста и runtime. Команды проверяют права каталогов, Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites, изоляцию идентификаторов контейнеров и настройки API. Они предупреждают, что user namespace не используется и без `--user` контейнер запускается с host UID 0. Команды не устанавливают пакеты и не запускают/останавливают контейнеры. Код выхода ненулевой при ошибке; `--strict` также считает предупреждения ошибками.
 
 ```bash
 cardinal doctor

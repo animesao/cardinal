@@ -508,7 +508,7 @@ cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" --tls-cert /etc/card
 
 ### `cardinal doctor [--strict]` and `cardinal security check [--strict]`
 
-Run read-only host/runtime checks. The commands inspect permissions, required Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites, and API exposure. They never install packages or start/stop containers. Exit status is non-zero for failures; `--strict` also treats warnings as failures.
+Run read-only host/runtime checks. The commands inspect permissions, required Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites, container identity isolation, and API exposure. They warn that containers have no user namespace and default to host UID 0 unless `--user` is set. They never install packages or start/stop containers. Exit status is non-zero for failures; `--strict` also treats warnings as failures.
 
 ```bash
 cardinal doctor

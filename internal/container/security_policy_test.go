@@ -5,7 +5,7 @@ package container
 import "testing"
 
 func TestValidateRuntimePolicyRejectsDangerousCaps(t *testing.T) {
-	for _, cap := range []string{"SYS_ADMIN", "CAP_SYS_ADMIN", "sys_admin", "NET_ADMIN", "ALL"} {
+	for _, cap := range []string{"SYS_ADMIN", "CAP_SYS_ADMIN", "sys_admin", "SYS_MODULE", "CAP_SYS_MODULE", "NET_ADMIN", "ALL"} {
 		if err := ValidateRuntimePolicy([]string{cap}, "", false, false); err == nil {
 			t.Errorf("dangerous cap %q accepted without acknowledgement", cap)
 		}

@@ -240,6 +240,118 @@ func TestPortMap(t *testing.T) {
 	}
 }
 
+func TestSaveRejectsStaleContainerState(t *testing.T) {
+	origDataDir := os.Getenv("CARDINAL_DATA_DIR")
+	defer os.Setenv("CARDINAL_DATA_DIR", origDataDir)
+
+	if err := os.Setenv("CARDINAL_DATA_DIR", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	original := &Container{ID: "stale-save-test", Name: "original", Status: Created}
+	if err := original.Save(); err != nil {
+		t.Fatalf("initial Save: %v", err)
+	}
+
+	first, err := Load(original.ID)
+	if err != nil {
+		t.Fatalf("first Load: %v", err)
+	}
+	stale, err := Load(original.ID)
+	if err != nil {
+		t.Fatalf("stale Load: %v", err)
+	}
+	first.Name = "first-writer"
+	if err := first.Save(); err != nil {
+		t.Fatalf("first writer Save: %v", err)
+	}
+	stale.Name = "stale-writer"
+	if err := stale.Save(); err == nil {
+		t.Fatal("stale writer unexpectedly overwrote newer state")
+	}
+
+	persisted, err := Load(original.ID)
+	if err != nil {
+		t.Fatalf("Load persisted state: %v", err)
+	}
+	if persisted.Name != "first-writer" {
+		t.Fatalf("persisted name = %q, want first-writer", persisted.Name)
+	}
+}
+
+func TestDeleteStateRejectsStaleContainerState(t *testing.T) {
+	origDataDir := os.Getenv("CARDINAL_DATA_DIR")
+	defer os.Setenv("CARDINAL_DATA_DIR", origDataDir)
+
+	if err := os.Setenv("CARDINAL_DATA_DIR", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	original := &Container{ID: "stale-delete-test", Name: "original", Status: Created}
+	if err := original.Save(); err != nil {
+		t.Fatalf("initial Save: %v", err)
+	}
+	writer, err := Load(original.ID)
+	if err != nil {
+		t.Fatalf("writer Load: %v", err)
+	}
+	stale, err := Load(original.ID)
+	if err != nil {
+		t.Fatalf("stale Load: %v", err)
+	}
+	writer.Name = "updated"
+	if err := writer.Save(); err != nil {
+		t.Fatalf("writer Save: %v", err)
+	}
+	if err := stale.DeleteState(); err == nil {
+		t.Fatal("stale delete unexpectedly removed newer state")
+	}
+	if _, err := Load(original.ID); err != nil {
+		t.Fatalf("newer state was removed: %v", err)
+	}
+}
+
+func TestRemoveStaleStateDoesNotDeleteResources(t *testing.T) {
+	origDataDir := os.Getenv("CARDINAL_DATA_DIR")
+	defer os.Setenv("CARDINAL_DATA_DIR", origDataDir)
+
+	if err := os.Setenv("CARDINAL_DATA_DIR", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	original := &Container{ID: "stale-remove-test", Name: "original", Status: Created}
+	if err := original.Save(); err != nil {
+		t.Fatalf("initial Save: %v", err)
+	}
+	stale, err := Load(original.ID)
+	if err != nil {
+		t.Fatalf("stale Load: %v", err)
+	}
+	writer, err := Load(original.ID)
+	if err != nil {
+		t.Fatalf("writer Load: %v", err)
+	}
+	writer.Name = "updated"
+	if err := writer.Save(); err != nil {
+		t.Fatalf("writer Save: %v", err)
+	}
+
+	upper, _, _ := stale.OverlayDirs()
+	marker := filepath.Join(filepath.Dir(upper), "keep-me")
+	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("preserve"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Remove(false); err == nil {
+		t.Fatal("stale Remove unexpectedly succeeded")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("stale Remove deleted resources before revision check: %v", err)
+	}
+	if _, err := Load(original.ID); err != nil {
+		t.Fatalf("newer state was removed: %v", err)
+	}
+}
+
 func TestFindByName(t *testing.T) {
 	origDataDir := os.Getenv("CARDINAL_DATA_DIR")
 	defer os.Setenv("CARDINAL_DATA_DIR", origDataDir)

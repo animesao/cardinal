@@ -9,8 +9,8 @@ This file records places where documentation and code disagree, plus known
 technical gaps. It is a register, not a roadmap. Label each item with the fact
 status from the root `AGENTS.md` and point to evidence.
 
-Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation). Items marked
-"Resolved" were fixed in source and documentation; they stay listed so the history is visible.
+Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`). Items marked
+"Resolved" are historical findings retained for traceability; their old descriptions and actions are not current instructions. The technical gaps below remain a register to re-verify against source before acting.
 
 ## Documentation drift
 
@@ -92,19 +92,12 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
   `build.yml`, `e2e.yml`, `scheduled.yml`, and `branch-guard.yml`.
 - **Evidence:** `go.mod`, `.github/workflows/`, `docs/build.md`.
 
-### D-08 — README version blocks are outside the generic marker check
+### D-08 — README version blocks were outside the marker check
 
-- **Status:** Open check gap; the README version values currently match `2.4.14` (rechecked 2026-12-07).
-- **Documents:** the top `cardinal-version` block in `README.md`,
-  `docs/README.md`, and `contrib/gentoo/README.md`, `contrib/nix/README.md`,
-  `contrib/void/README.md`.
-- **Gate:** `scripts/sync-docs-version.sh` excludes basenames `README.md` from
-  the generic marker scan. `--check` validates the root README badge and release
-  block, but not these top marker blocks.
-- **Impact:** a future `VERSION` bump can leave the first visible version line
-  stale without failing CI.
-- **Action:** either drop the redundant blocks from READMEs or add a
-  README-aware check. Until then, update them manually on release.
+- **Status:** Resolved (2026-12-17).
+- **Evidence:** `scripts/sync-docs-version.sh` now synchronizes and checks README files that contain a `cardinal-version` marker, in addition to the root README badge/release blocks. `sh scripts/sync-docs-version.sh --check` passes at version `2.5.1`.
+- **Impact:** a future version bump is checked for the root and contrib/documentation README marker blocks.
+- **Action:** none; retain this entry as historical context.
 
 ### D-09 — Root help says "read-only remote mode"
 
@@ -137,15 +130,12 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 
 ## Technical gaps and risks
 
-### T-01 — No cross-process lock for container JSON
+### T-01 — Concurrent container-state mutations
 
-- **Status:** Implemented limitation.
-- **Evidence:** `state.WriteFileAtomic` prevents torn writes, but container
-  read-modify-write paths do not take a per-container file lock. Backup creation
-  is the exception (`flock` on `<backup-dir>/.lock`).
-- **Impact:** two concurrent CLI/API mutations can lose an update.
-- **Action:** add a per-container lock if concurrent writers become a supported
-  scenario; document the single-writer assumption until then.
+- **Status:** Partial (2026-12-17).
+- **Evidence:** `Save` and `DeleteState` now serialize through an advisory per-container `flock`; `Load` records a canonical JSON hash and stale saves/deletes are rejected instead of overwriting newer persisted state. `Remove` checks/deletes persisted state before destructive resource cleanup. Regression tests cover stale save, delete, and removal.
+- **Residual risk:** the lock protects state-file compare/write/delete, not the entire lifecycle transaction. Start/pull/stop side effects may still race before a stale save is rejected. A source scan found container JSON writes currently flow through `Container.Save`; keep that invariant enforced.
+- **Action:** run Go tests; review every caller's handling of conflict errors; design transaction-wide locking/rollback or reconciliation before claiming concurrent lifecycle operations are safe.
 
 ### T-02 — `system prune` race with concurrent creates
 
@@ -163,7 +153,7 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
   unset `--user` also runs as uid 0. There is no user namespace by default.
 - **Impact:** uid 0 in the container is uid 0 on the host; capability drops and
   seccomp limit but do not eliminate the risk.
-- **Action:** document prominently; consider a user namespace by default.
+- **Action:** the root UID risk is now called out in `docs/en/running.md`, `docs/ru/running.md`, `docs/en/commands.md`, `docs/ru/commands.md`, `README.md`, and `SECURITY.md`; `cardinal doctor` and `cardinal security check` now emit a warning. Still open: evaluate user namespaces as a separate design change.
 
 ### T-04 — AppArmor and custom seccomp are not applied
 
@@ -188,12 +178,10 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 
 ### T-06 — Layer cache is not reference-counted
 
-- **Status:** Partial.
-- **Evidence:** layers live under `cache/layers/<digest>/`; image removal removes
-  the image directory. `SystemPrune` does not explicitly garbage-collect the
-  layer cache.
-- **Impact:** disk usage can grow beyond what `system df` suggests.
-- **Action:** add cache accounting and a safe GC pass.
+- **Status:** Partial (atomic cache writes added 2026-12-17; GC remains open).
+- **Evidence:** `internal/image.EnsureLayer` now serializes cache population per digest, writes to a same-directory temporary file, verifies the bytes did not change while copying, and atomically publishes the completed file. Tests cover concurrent population, repair from an intact source, and fallback to the durable per-image copy when the cache entry is corrupt. The cache still has no reference index and `SystemPrune` does not garbage-collect it.
+- **Impact:** concurrent pulls no longer expose a partially copied cache file, but disk usage can still grow beyond accounting/reclamation metrics.
+- **Action:** verify the new tests on Go/Linux; implement safe reachability-based GC and accounting before reclaiming cached layers.
 
 ### T-07 — API advertises Docker 1.44 but routes are unversioned
 
@@ -237,24 +225,21 @@ Last audited: 2026-12-07, branch `arena/cc091a94-cardinal` (2.4.14 remediation).
 - **Action:** document TLS for any non-loopback deployment; consider requiring
   TLS for external binds.
 
-## Static audit warnings (current)
+## Static audit warnings (last observed locally)
 
-`bash scripts/audit.sh` reports `FAIL: 0`, `WARN: 3` on this branch with the Go
-toolchain on `PATH` (without `go`, the module check is skipped and a fourth WARN
-appears):
+On 2026-12-17, `bash scripts/audit.sh` exited 0 with `FAIL: 0`, `WARN: 3` in
+this environment. The warnings were: placeholder-looking password text in
+documentation; no `coverage.out` newer than 24 hours; and the Go module tidy
+check skipped because Go is not installed. The ambiguous `SYS_MODULE`
+string-search warning was replaced by a check of the canonical policy map;
+this does not replace Go tests or runtime verification. These are not verified
+vulnerabilities. The warning count and wording can change with the environment
+and audit script; rerun the script before treating this as current release
+evidence.
 
-1. plain-looking password values in `docs/en` examples (`MYSQL_ROOT_PASSWORD: rootpass`,
-   `change_me`). These are placeholders in example commands; the warning is kept so
-   that new real secrets still get reviewed.
-2. no `coverage.out` newer than 24 hours (freshness is not a security property here).
-3. `SYS_MODULE` appears outside a drop list; the static check cannot read the policy
-   and needs manual review (`internal/container/security_policy.go`).
-Resolved since 2.4.11: the AppImage installer warning (`install-appimage.sh` now
-verifies through `scripts/verify-release.sh`, which runs `cosign verify-blob` and
-`sha256sum`).
-
-These are tracked items, not verified vulnerabilities. Re-run the audit before
-claiming they are resolved.
+The AppImage installer warning was previously resolved: `install-appimage.sh`
+verifies through `scripts/verify-release.sh`, which runs `cosign verify-blob`
+and `sha256sum`.
 
 ## Environment limitations of this audit
 
