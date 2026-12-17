@@ -628,7 +628,7 @@ jobs:
       # глоб `cardinal-sbom.spdx.json` в списке файлов релиза не
       # срабатывает — загрузку делает само действие.
       - name: Generate SBOM (SPDX-JSON)
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
         with:
           format: spdx-json
           artifact-name: cardinal-sbom.spdx.json
