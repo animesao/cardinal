@@ -62,7 +62,9 @@ Improve the project's host isolation, state consistency, crash recovery, operati
 - [ ] Test malformed, truncated, oversized, legacy, multi-chunk, and interrupted archives; verify integrity checks happen before extraction/overwrite.
 - [ ] Verify atomicity, permissions, ownership, and recovery behavior on restore failure.
 
-### I. CI/release and supply chain — Open
+### I. CI/release and supply chain — In progress
+- [x] React to PR CI `govulncheck` findings on Go 1.26.11 by advancing `go.mod`, workflows, installers, and package builds to Go 1.26.12; update pinned Linux archive SHA-256 values from independently matching GitHub mirrors.
+- [ ] Re-run `govulncheck` on Go 1.26.12 and inspect full advisory output; this change is not considered resolved until the scan passes or findings are triaged.
 - [ ] Run the pinned toolchain and release gates; inspect action permissions/pins, artifact checksums/signatures, SBOM attachment, and installer verification.
 - [ ] Make coverage reproducible in CI and publish useful package-level coverage; distinguish freshness warnings from real regressions.
 - [ ] Keep secrets scanning and static audit aligned with actual policy rather than brittle string checks.
