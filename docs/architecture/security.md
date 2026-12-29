@@ -71,6 +71,44 @@ CLI-only check.
 user namespace is used. Capability dropping limits what uid 0 can do, but it is
 not a substitute for rootless mode.
 
+## Rootless user namespace mapping (R1)
+
+**Partial:** implemented in the rootless start path, but rootless execution is
+still blocked by storage, cgroup, networking and init prerequisites (see
+[`runtime.md`](runtime.md) and `T-13`–`T-17`). The rootful path still creates no
+user namespace.
+
+- The parent validates a mapping plan from `/etc/subuid` and `/etc/subgid`
+  before spawning the namespaced child. Container ID 0 maps only to the
+  invoking unprivileged host UID/GID; additional IDs use the configured
+  subordinate ranges. The plan rejects a root invoking identity, host ID 0 in
+  any range, empty/duplicate/overlapping ranges, 32-bit overflow, ranges that
+  include the invoking ID, mismatched UID/GID sizes, and more entries than the
+  kernel map limit.
+- `newuidmap` and `newgidmap` are invoked with argument arrays (no shell),
+  resolved absolute paths, a bounded timeout and a reduced `PATH` environment.
+  The helpers are only asked to grant ranges authorized by system
+  configuration. Missing helpers fail the start; there is no single-ID
+  fallback.
+- The parent verifies the child is in a different user namespace, invokes the
+  helpers against that child PID, writes `deny` to `/proc/<pid>/setgroups`
+  before `gid_map`, reads back `uid_map`, `gid_map` and `setgroups`, and
+  compares every extent. The child blocks on a pipe until this succeeds, then
+  verifies from inside the namespace that its UID/GID are 0, that container 0
+  maps to the expected non-root host ID, that no mapping uses host ID 0, and
+  that setgroups is denied. Any failure aborts and kills/reaps the `unshare`
+  process tree; the workload is never launched.
+- Rootless storage no longer auto-falls back to `sudo cardinal helper-mount`
+  (`DetectStorageDriver`, `MountOverlayWithFallback`).
+
+**Consequence of `setgroups=deny`:** inside a rootless namespace
+`setgroups(2)` returns `EPERM` permanently. Processes cannot change
+supplementary groups, so images or tools that depend on `setgroups`/`newgrp`
+can fail. This is required for the unprivileged mapping path and is recorded as
+`T-20`. A user namespace does not eliminate shared-kernel risk: a kernel,
+namespace or helper bug can still compromise the host. R1 behavior is not yet
+verified on a Linux kernel in this workspace.
+
 ## `no_new_privs`
 
 `PR_SET_NO_NEW_PRIVS` is always set in `InitContainer`. The persisted/API flag
@@ -236,7 +274,9 @@ requires the API bearer token (`requireClusterToken`).
 
 - A kernel, namespace, overlay, cgroup, or runtime bug can still compromise the
   host.
-- No user namespace by default; default containers run as host uid 0.
+- Rootful containers still have no user namespace by default and run as host
+  uid 0. Rootless containers map container ID 0 to the invoking non-root host
+  ID, but the full rootless path is not functional yet.
 - No device cgroup allowlist, hence the deliberate `MKNOD` exclusion.
 - No custom seccomp profiles, AppArmor enforcement, or SELinux labeling.
 - `CARDINAL_SECCOMP=0`, `CARDINAL_REGISTRY_STRICT=0`, and

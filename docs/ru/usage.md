@@ -1212,12 +1212,18 @@ ufw status
 
 ### Rootless режим
 
-Rootless-режим в этом выпуске не работает. cardinal определяет запуск не от
-root и содержит отдельные заготовки, но путь запуска не создаёт user
-namespace, не записывает UID/GID-маппинги, использует cgroup-пути, доступные
-только root, а userspace-помощник сети не контролируется. `cardinal run` от
-обычного пользователя завершается ошибкой. Используйте `sudo cardinal ...`
-(rootful-режим) и проверяйте `cardinal doctor`. Планируемая архитектура — в
+Rootless-режим в этом выпуске всё ещё не работает. Этап R1 реализует основу
+user namespace: запуск не от root создаёт user namespace вместе с остальными
+namespaces, записывает многострочные UID/GID-маппинги через
+`newuidmap`/`newgidmap` из `/etc/subuid` и `/etc/subgid`, переводит
+`setgroups` в `deny`, проверяет маппинги и блокирует init контейнера до
+успешной проверки. Выбор rootless-storage (R3), делегированные cgroups (R4),
+userspace-сеть (R5) и init, учитывающий user namespace, ещё не готовы, поэтому
+`cardinal run` от обычного пользователя по-прежнему завершается ошибкой.
+Используйте `sudo cardinal ...` (rootful-режим). `cardinal doctor` выполняет
+реальную проверку маппинга и различает недоступность user namespace,
+политику системы, отсутствие helpers, отсутствие subordinate ID и отклонённый
+маппинг. Архитектура — в
 [`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).
 
 ### Сравнение с Docker

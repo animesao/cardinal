@@ -861,6 +861,12 @@ and all existing tests passing.
 
 ### R1 — User Namespace Foundation
 
+- **Implementation status (2026-12-29):** `Partial` — namespace flag, mapping
+  plan/validation, `newuidmap`/`newgidmap` application, setgroups policy,
+  init gate, real mapping probe and tests were implemented on
+  `work/rootless-runtime-r1-userns`; Linux kernel integration tests were NOT
+  RUN in the Windows workspace. See
+  `docs/work/active/rootless-runtime-r1-userns-handoff.md`. R2–R8 remain open.
 - **Files:** `internal/container/start.go` (`buildUnshareCmd`,
   `setupContainerResources`, `abortStart`), `internal/container/rootless.go`,
   `internal/container/init.go`, `internal/container/namespace.go`,

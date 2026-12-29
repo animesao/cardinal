@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"strconv"
 	"strings"
 
 	"cardinal/internal/network"
+	"cardinal/internal/userns"
 )
 
 // IsRootless returns true if cardinal is running without root privileges
@@ -18,75 +18,52 @@ func IsRootless() bool {
 	return os.Geteuid() != 0
 }
 
-// CheckRootlessPrereqs checks if rootless mode can work on this system.
-// Returns a list of warnings (non-fatal) and errors (fatal).
-func CheckRootlessPrereqs() ([]string, []string) {
-	var warnings []string
-	var errors []string
+// rootlessMappingError converts a mapping probe status into an actionable
+// diagnostic message. An empty string means the mapping was verified.
+func rootlessMappingError(status RootlessMappingStatus, detail string) string {
+	switch status {
+	case RootlessMappingVerified, RootlessMappingNotRootless:
+		return ""
+	case RootlessMappingUnsupported:
+		return "user namespaces are unavailable: " + detail
+	case RootlessMappingPolicyDisabled:
+		return "unprivileged user namespaces are disabled by system policy: " + detail
+	case RootlessMappingHelperMissing:
+		return "mapping helper missing: " + detail
+	case RootlessMappingSubordinateMiss:
+		return "subordinate IDs unavailable: " + detail
+	default:
+		return "user namespace mapping rejected: " + detail
+	}
+}
 
+// RootlessPrereqsWithProbe reports non-mapping rootless warnings plus the
+// result of a real user namespace mapping probe. Diagnostics use the status
+// to distinguish unsupported kernels, system policy, missing helpers,
+// missing subordinate IDs and rejected mappings.
+func RootlessPrereqsWithProbe() (warnings []string, status RootlessMappingStatus, detail string) {
+	status, detail = ProbeRootlessMapping()
 	if !IsRootless() {
-		return warnings, errors
+		return warnings, status, detail
 	}
-
-	// Check fuse-overlayfs
 	if _, err := exec.LookPath("fuse-overlayfs"); err != nil {
-		warnings = append(warnings, "fuse-overlayfs not found: overlayfs will not work in rootless mode")
+		warnings = append(warnings, "fuse-overlayfs not found: rootless storage still needs R3 driver selection; vfs copy is used")
 	}
-
-	// Check rootless network backend: slirp4netns (implemented) or pasta (detected, exec wiring is a follow-up)
 	if RootlessNetworkBackend() == "" {
-		warnings = append(warnings, "no rootless network backend found (slirp4netns or pasta): bridge networking will not work in rootless mode. Install with: apt install slirp4netns (or passt for pasta), or use --network host/none")
+		warnings = append(warnings, "no rootless network backend found (slirp4netns or pasta): rootless networking is not implemented yet (R5); use --network host/none")
 	}
+	return warnings, status, detail
+}
 
-	// Check newuidmap/newgidmap
-	if _, err := exec.LookPath("newuidmap"); err != nil {
-		errors = append(errors, "newuidmap not found: user namespace mapping required for rootless. Install with: apt install uidmap")
+// CheckRootlessPrereqs checks if rootless mode can work on this system.
+// Returns a list of warnings (non-fatal) and errors (fatal). The mapping check
+// is a real probe, not a presence check.
+func CheckRootlessPrereqs() ([]string, []string) {
+	warnings, status, detail := RootlessPrereqsWithProbe()
+	var errors []string
+	if msg := rootlessMappingError(status, detail); msg != "" {
+		errors = append(errors, msg)
 	}
-	if _, err := exec.LookPath("newgidmap"); err != nil {
-		errors = append(errors, "newgidmap not found: group namespace mapping required for rootless. Install with: apt install uidmap")
-	}
-
-	// Check /etc/subuid for our user
-	currentUser, err := user.Current()
-	if err == nil {
-		uid := currentUser.Uid
-		hasSubuid := false
-		if data, err := os.ReadFile("/etc/subuid"); err == nil {
-			for _, line := range strings.Split(string(data), "\n") {
-				parts := strings.Fields(line)
-				if len(parts) >= 1 && parts[0] == currentUser.Username {
-					hasSubuid = true
-					break
-				}
-				if len(parts) >= 1 && parts[0] == uid {
-					hasSubuid = true
-					break
-				}
-			}
-		}
-		if !hasSubuid {
-			warnings = append(warnings, fmt.Sprintf("user %s not found in /etc/subuid. Run: sudo usermod --add-subuids 100000-165536 %s", currentUser.Username, currentUser.Username))
-		}
-
-		hasSubgid := false
-		if data, err := os.ReadFile("/etc/subgid"); err == nil {
-			for _, line := range strings.Split(string(data), "\n") {
-				parts := strings.Fields(line)
-				if len(parts) >= 1 && parts[0] == currentUser.Username {
-					hasSubgid = true
-					break
-				}
-				if len(parts) >= 1 && parts[0] == uid {
-					hasSubgid = true
-					break
-				}
-			}
-		}
-		if !hasSubgid {
-			warnings = append(warnings, fmt.Sprintf("user %s not found in /etc/subgid. Run: sudo usermod --add-subgids 100000-165536 %s", currentUser.Username, currentUser.Username))
-		}
-	}
-
 	return warnings, errors
 }
 
@@ -236,11 +213,12 @@ func PrintRootlessInfo() {
 	}
 }
 
-// GetRootlessUIDMappings returns the UID/GID mappings for rootless containers
+// GetRootlessUIDMappings returns the validated UID/GID mappings for rootless
+// containers in kernel map format. Empty strings mean no valid plan exists.
 func GetRootlessUIDMappings() (uidMap, gidMap string) {
-	currentUser, err := user.Current()
+	plan, err := loadRootlessMappingPlan()
 	if err != nil {
 		return "", ""
 	}
-	return fmt.Sprintf("0:%s:1", currentUser.Uid), fmt.Sprintf("0:%s:1", currentUser.Gid)
+	return userns.Format(plan.UID), userns.Format(plan.GID)
 }

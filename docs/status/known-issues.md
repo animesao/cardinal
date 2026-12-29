@@ -9,7 +9,7 @@ This file records places where documentation and code disagree, plus known
 technical gaps. It is a register, not a roadmap. Label each item with the fact
 status from the root `AGENTS.md` and point to evidence.
 
-Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`). Items marked
+Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; baseline review 2026-12-17, branch `arena/6b17a562-cardinal`, baseline `763f1ebc`). Items marked
 "Resolved" are historical findings retained for traceability; their old descriptions and actions are not current instructions. The technical gaps below remain a register to re-verify against source before acting.
 
 ## Documentation drift
@@ -262,7 +262,8 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 
 ### T-12 — Rootless path never creates a user namespace or ID mappings
 
-- **Status:** Partial (critical; 2026-12-29 R0 audit).
+- **Status:** Partial (critical; R1 user namespace and mapping implemented 2026-12-29; full rootless start still blocked by T-13, T-14, T-15 and T-17).
+- **R1 update (2026-12-29):** `buildUnshareCmd` adds `--user` in rootless mode; `internal/container/userns.go` load/validates a multi-range plan from `/etc/subuid`/`/etc/subgid`, invokes `newuidmap`/`newgidmap` against the namespaced child, writes `setgroups=deny` before `gid_map`, verifies readback, and gates init through inherited pipes with inside verification. `internal/userns` holds pure mapping validation with unit tests; `internal/container/userns_linux_test.go` holds Linux integration tests. Rootless launch is still not functional because cgroup, storage, networking and init blockers remain, and R1 kernel behavior was not verified on this Windows host.
 - **Evidence:** `buildUnshareCmd` (`internal/container/start.go`) passes
   `--fork --pid --mount --uts --ipc --kill-child [--net]` and no `--user`.
   No `CLONE_NEWUSER`, `uid_map`, `gid_map` or `setgroups` handling exists in
@@ -296,6 +297,7 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 ### T-14 — Rootless storage can escalate through `sudo helper-mount` and is silent
 
 - **Status:** Partial (high risk; 2026-12-29 R0 audit).
+- **R1 update (2026-12-29):** the automatic privileged fallback was removed from the rootless path: `DetectStorageDriver` no longer selects `helper` and `MountOverlayWithFallback` skips `MountViaHelper` when `IsRootless()`; `cardinal doctor` warns that the sudo helper is never invoked in rootless mode. VFS fallback remains silent (not opt-in) and `fuse-overlayfs` is still unsupervised; R3 remains open.
 - **Evidence:** `DetectStorageDriver` (`internal/container/storage.go`)
   selects `helper` whenever `sudo` exists; `MountOverlayWithFallback` then runs
   `sudo -n cardinal helper-mount ...` (`internal/container/helper.go`).
@@ -330,7 +332,8 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 
 ### T-16 — Rootless preflight and `doctor` validate presence, not behavior
 
-- **Status:** Partial (2026-12-29 R0 audit).
+- **Status:** Partial (mapping probe implemented in R1 2026-12-29; cgroup/overlay/network probes remain).
+- **R1 update (2026-12-29):** `CheckRootlessPrereqs` now uses `ProbeRootlessMapping()`, which spawns a short-lived `unshare --user` child and applies/verifies the real mapping plan. `cardinal doctor` reports separate outcomes for unsupported user namespaces, system policy, missing mapping helpers, missing subordinate IDs, rejected mappings and verified mappings. Overlay, cgroup and network probes and a separate UNSUPPORTED status in `doctor` remain for R8.
 - **Evidence:** `CheckRootlessPrereqs` (`internal/container/rootless.go:23`)
   only checks binaries and text lines in `/etc/subuid`/`subgid`;
   `cmd/doctor.go:201` maps missing `newuidmap`/`newgidmap` to FAIL and other
@@ -345,7 +348,7 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 
 ### T-17 — Namespace init is not user-namespace aware
 
-- **Status:** Planned (2026-12-29 R0 audit).
+- **Status:** Planned (2026-12-29 R0 audit; R1 added only the mapping gate, not the mount rewrite).
 - **Evidence:** `InitContainer` (`internal/container/init.go`) mounts
   `devtmpfs` (not mountable in a non-initial userns), requires `sysfs`,
   mounts `devpts` without `newinstance`, calls `PruneDevtmpfs` on `/dev`,
@@ -361,7 +364,8 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 
 ### T-18 — No rootless tests or CI exist
 
-- **Status:** Partial (2026-12-29 R0 audit).
+- **Status:** Partial (R1 added unit and Linux integration tests 2026-12-29; no Linux execution or CI job yet).
+- **R1 update (2026-12-29):** `internal/userns/map_test.go` covers parsing, validation, mapping generation, formatting and readback verification (runs on any OS). `internal/container/userns_linux_test.go` adds non-root Linux flow, abort and no-leak tests. The Linux tests have not been executed (Windows host, no WSL/Docker) and `.github/workflows/e2e.yml` remains rootful only; R8 CI is still open.
 - **Evidence:** no test matches `Rootless`; `TestContainerLifecycleE2E`
   (`internal/container/lifecycle_e2e_test.go`) skips unless euid is 0;
   `.github/workflows/e2e.yml` runs every smoke step with `sudo -E` as root.
@@ -373,7 +377,8 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 
 ### T-19 — `cardinal info` and architecture doc overstate rootless status
 
-- **Status:** Partial (2026-12-29 R0 audit).
+- **Status:** Partial (doctor updated in R1 2026-12-29; `info` still reports generic rootless yes).
+- **R1 update (2026-12-29):** `cardinal doctor` now reports the mapping probe outcome and rootless blockers; `docs/architecture/runtime.md` and both usage mirrors describe R1 accurately. `cmd/info.go` was not changed and still prints `Rootless: yes` for any non-root euid.
 - **Evidence:** `cmd/info.go:57` prints `Rootless: yes ✓` for any non-root
   euid. `docs/architecture/runtime.md` said user namespaces are used by the
   rootless path (corrected during R0; see `D-13`). `README.md` does not claim
@@ -381,6 +386,13 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 - **Impact:** users and agents overestimate readiness.
 - **Action:** in R1–R8 make `info`/`doctor` report actual capability and
   selected backend/driver; keep the corrected wording until features land.
+
+### T-20 — Rootless user namespaces deny `setgroups(2)`
+
+- **Status:** Implemented limitation (2026-12-29 R1).
+- **Evidence:** `applyUserNamespaceMappings` (`internal/container/userns.go`) writes `deny` to `/proc/<pid>/setgroups` before `gid_map` and verifies the policy; `verifyMappedRootIdentity` requires `deny` inside the namespace (see `docs/architecture/security.md`).
+- **Impact:** inside a rootless namespace `setgroups(2)` returns `EPERM` permanently. Workloads that change supplementary groups (`newgrp`, some package managers or user-switch tools) can fail; group membership cannot be adjusted from inside the container.
+- **Action:** document for users in R2/R7, test representative images, and keep the explicit `deny` policy; do not re-enable setgroups without a reviewed design.
 
 ## Static audit warnings (last observed locally)
 

@@ -45,13 +45,10 @@ func DetectStorageDriver() (StorageDriver, string) {
 	if _, err := exec.LookPath("fuse-overlayfs"); err == nil {
 		return DriverFuse, "fuse-overlayfs available"
 	}
-	if _, err := exec.LookPath("sudo"); err == nil {
-		if _, err := exec.LookPath("cp"); err == nil {
-			return DriverHelper, "fuse-overlayfs missing, passwordless sudo helper may work, vfs copy available"
-		}
-		return DriverHelper, "fuse-overlayfs missing, try sudo helper"
-	}
-	return DriverVFS, "fuse-overlayfs missing, falling back to vfs copy (no CoW)"
+	// Rootless mode never selects the privileged sudo helper. A missing
+	// fuse-overlayfs falls back to vfs copy only; explicit driver selection
+	// and consent are planned for R3.
+	return DriverVFS, "fuse-overlayfs missing, falling back to vfs copy (no CoW); privileged helper is not used in rootless mode"
 }
 
 // MountOverlayWithFallback tries kernel overlay first, then fuse-overlayfs,
@@ -90,14 +87,7 @@ func MountOverlayWithFallback(lower, upper, work, merged string) (StorageDriver,
 	} else {
 		attempts = append(attempts, "fuse-overlayfs: not found in $PATH (apt install fuse-overlayfs)")
 	}
-	if IsRootless() {
-		if err := MountViaHelper(lower, upper, work, merged); err == nil {
-			writeDriverMarker(merged, DriverHelper)
-			return DriverHelper, nil
-		} else {
-			attempts = append(attempts, fmt.Sprintf("helper (sudo cardinal helper-mount): %v", err))
-		}
-	}
+	// The privileged sudo helper is never invoked from the rootless path.
 	if err := mountVFS(lower, merged); err == nil {
 		log.Warn("using vfs copy driver for %s (no CoW, higher disk usage). Install fuse-overlayfs for overlayfs.", merged)
 		writeDriverMarker(merged, DriverVFS)

@@ -324,6 +324,14 @@ func InitContainer(id, merged string) error {
 		return fmt.Errorf("container init only supported on Linux")
 	}
 
+	// Rootless mode: announce the user namespace, block until the parent has
+	// applied and verified uid_map/gid_map, then verify our mapped identity.
+	// This runs before any privileged setup. Rootful mode passes no
+	// descriptors, so this is a no-op there.
+	if err := waitForUserNamespaceSetup(); err != nil {
+		return err
+	}
+
 	c, err := Load(id)
 	if err != nil {
 		return err

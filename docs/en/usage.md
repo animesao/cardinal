@@ -1189,12 +1189,17 @@ ufw status
 
 ### Rootless mode
 
-Rootless mode is not functional in this release. cardinal detects a non-root
-user and has partial helpers, but the start path does not create a user
-namespace, does not write UID/GID mappings, uses root-only cgroup paths, and
-its userspace network helper is not supervised. Running `cardinal run` as a
-non-root user fails. Use `sudo cardinal ...` (rootful mode) and check
-`cardinal doctor` for current host prerequisites. The planned design is in
+Rootless mode is still not functional in this release. Stage R1 implements the
+user namespace foundation: a non-root start creates a user namespace with the
+other namespaces, writes multi-range UID/GID mappings with
+`newuidmap`/`newgidmap` from `/etc/subuid` and `/etc/subgid`, sets
+`setgroups` to `deny`, verifies the mappings, and blocks container init until
+verification succeeds. Rootless storage selection (R3), delegated cgroups (R4),
+userspace networking (R5), and user-namespace-aware init mounts remain missing,
+so `cardinal run` as a normal user still fails. Use `sudo cardinal ...`
+(rootful mode). `cardinal doctor` runs a real mapping probe and distinguishes
+unsupported user namespaces, policy restrictions, missing helpers, missing
+subordinate IDs and rejected mappings. The design is in
 [`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).
 
 ### Comparison with Docker

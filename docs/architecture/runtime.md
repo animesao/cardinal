@@ -82,10 +82,18 @@ The authoritative path is `internal/container/start.go`
      merged tree.
 8. Build the `unshare` command:
    `unshare --fork --pid --mount --uts --ipc --kill-child [--net] <binary> init <id> <merged>`.
-   `--net` is omitted for `--network host`.
-9. Set up stdio/log pipes and, for bridge networking, a readiness handshake so
-   the workload cannot run before the veth is moved into its namespace.
-10. Start the init process and record namespace inode identities.
+   `--net` is omitted for `--network host`. In rootless mode `--user` is added
+   and the parent loads a validated mapping plan from `/etc/subuid` and
+   `/etc/subgid` before filesystem setup; rootful arguments are unchanged.
+9. Set up stdio/log pipes and handshake pipes. Rootless starts a user-namespace
+   gate: init signals readiness, blocks before any privileged setup, the parent
+   applies and verifies UID/GID maps via `newuidmap`/`newgidmap`, verifies them
+   from inside the namespace, then releases init. For bridge networking a
+   network readiness handshake keeps the workload from running before the veth
+   is moved into its namespace.
+10. Start the init process, resolve the namespaced child PID, map and verify
+    its IDs (rootless), then record namespace inode identities. Mapping or
+    handshake failures abort the start and kill/reap the `unshare` tree.
 11. Create the cgroup, move the init PID into it, apply memory/CPU limits, and
     save the cgroup path.
 12. Attach the container to a bridge, allocate an IP, move the veth, and install
@@ -94,7 +102,11 @@ The authoritative path is `internal/container/start.go`
 
 ### In-namespace sequence (`InitContainer`)
 
-1. Load container state and wait for the network handshake.
+1. In rootless mode, run the user-namespace gate before loading state: announce
+   readiness, block until the parent releases it after verified mapping, then
+   verify container UID/GID 0 maps to the invoking host ID, no mapping uses
+   host ID 0, and `/proc/self/setgroups` is `deny`. Then load container state
+   and wait for the network handshake.
 2. Read the image config if present.
 3. Set the hostname, `chdir` into the merged root, provision the exec helper,
    and `pivot_root` into the merged tree.
@@ -122,8 +134,9 @@ setup themselves need syscalls that the default profile denies.
 ## Namespaces and cgroups
 
 - Namespaces: PID, mount, UTS, IPC, and (unless `--network host`) network.
-  No user namespace is created by the runtime today, including the rootless
-  path (verified in the 2026-12-29 R0 audit; `buildUnshareCmd` has no `--user`).
+  Rootful containers still create no user namespace. The rootless path adds a
+  user namespace with subordinate UID/GID mappings and a verified init gate
+  (`buildUnshareCmd`, `internal/container/userns.go`; R1, see `T-12`).
 - Namespace inode numbers are recorded in container JSON for later `exec`,
   `attach`, and validation.
 - cgroups use v2 when `/sys/fs/cgroup/cgroup.controllers` exists:
@@ -189,23 +202,40 @@ lookups. Normal container `/etc/resolv.conf` generation is handled in
 
 ## Rootless mode
 
-Rootless mode is `Partial` and **not functional** today (Stage R0 audit,
-2026-12-29; see `docs/plans/rootless-runtime-3.0.md` and `T-12`–`T-19` in
-`docs/status/known-issues.md`). `internal/container/rootless.go` detects
-non-root execution and checks for helpers, but the start path does not:
+Rootless mode is `Partial` and **not functional** today. Stage R1 (2026-12-29)
+implemented the user namespace foundation:
 
-- create a user namespace or write UID/GID maps (`buildUnshareCmd` has no
-  `--user`; `GetRootlessUIDMappings` is unused; `newuidmap`/`newgidmap` are
-  only checked for presence);
-- use a delegated cgroup v2 subtree (it targets `/sys/fs/cgroup/cardinal`);
-- run a supervised userspace network helper (`SetupRootlessNetwork` blocks on
-  `slirp4netns` with `CombinedOutput`; `pasta` is detected but not wired);
-- choose rootless storage without a privileged fallback (`sudo helper-mount`
-  can acquire host root; VFS copy is a silent fallback).
+- a non-root start adds `--user` to the namespace launcher and loads a mapping
+  plan from configured `/etc/subuid`/`/etc/subgid` ranges (container ID 0 maps
+  to the invoking host UID/GID; container IDs starting at 1 map to the
+  subordinate ranges);
+- `newuidmap`/`newgidmap` are invoked with argument arrays against the
+  namespaced child PID, never the launcher PID, and the parent reads back and
+  verifies both maps; `setgroups` is written `deny` before `gid_map`;
+- init is gated until mapping is verified and then verifies its own UID/GID 0,
+  maps and setgroups policy before any privileged setup;
+- validation rejects host ID 0 mappings, non-root identity failures, empty,
+  overlapping, duplicate, overflowing or mismatched subordinate ranges;
+- the rootless path never invokes `sudo cardinal helper-mount` as a fallback.
 
-A non-root `cardinal run` fails at `unshare` (EPERM), then at cgroup setup.
+The following rootless blockers remain (`T-13`–`T-19` in
+`docs/status/known-issues.md`):
+
+- delegated cgroup v2 support is not implemented (cgroup setup still targets
+  `/sys/fs/cgroup/cardinal`, so a non-root start fails at this step);
+- rootless storage selection is not implemented (VFS copy replaces the removed
+  privileged fallback and still runs without explicit consent; FUSE is not
+  supervised);
+- rootless networking is not implemented (`SetupRootlessNetwork` still blocks
+  on `slirp4netns` with `CombinedOutput`; `pasta` is detected but not wired;
+  port-forward failures still warn);
+- init is not user-namespace aware (`devtmpfs`, required `sysfs`, `devpts`,
+  `mount(8)` device restrictions and ownership translation remain `T-17`).
+
 User-defined bridge networks are rejected fail-closed and stay rejected until
-rootless networking isolation is implemented.
+rootless networking isolation is implemented. The R1 kernel behavior has not
+been verified on a Linux host in the R1 Windows workspace; see
+`docs/work/active/rootless-runtime-r1-userns-handoff.md`.
 
 ## Compose and config
 

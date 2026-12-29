@@ -20,6 +20,7 @@ import (
 	"cardinal/internal/log"
 	"cardinal/internal/network"
 	"cardinal/internal/state"
+	"cardinal/internal/userns"
 )
 
 // systemMutationMu serializes starts with destructive system prune. It is
@@ -122,6 +123,14 @@ func (c *Container) startInternal() error {
 	if IsRootless() && c.NetworkMode != "" && c.NetworkMode != "bridge" && c.NetworkMode != "host" && c.NetworkMode != "none" {
 		return fmt.Errorf("rootless mode does not support user-defined bridge network %q", c.NetworkMode)
 	}
+	var rootlessPlan *userns.Plan
+	if IsRootless() {
+		plan, err := loadRootlessMappingPlan()
+		if err != nil {
+			return fmt.Errorf("rootless user namespace mapping: %w", err)
+		}
+		rootlessPlan = &plan
+	}
 
 	merged, err := c.setupFilesystem()
 	if err != nil {
@@ -138,66 +147,133 @@ func (c *Container) startInternal() error {
 		return err
 	}
 
-	// A bridge network must be attached before the image startup script runs.
-	// Otherwise a fast-failing command can destroy the init process before the
-	// host has moved the veth into its namespace, while a long-running startup
-	// script can block the network setup indefinitely. The init process signals
-	// readiness through inherited file descriptors and waits for the parent to
-	// release it after networking is complete.
+	// Both handshakes pass inherited pipe descriptors to the init process:
+	// the user-namespace gate (rootless only) and the network gate (when the
+	// container has a network namespace). ExtraFiles assigns child FD 3 onward,
+	// so the environment must be built after the final descriptor order is known.
+	// A bridge network must be attached before the image startup script runs;
+	// the init process signals readiness and blocks until the parent releases it.
+	usernsHandshake := rootlessPlan != nil
 	networkHandshake := c.NeedsNetwork()
+	var usernsReadyR, usernsReadyW, usernsGoR, usernsGoW *os.File
 	var networkReadyR, networkReadyW, networkGoR, networkGoW *os.File
-	if networkHandshake {
-		networkReadyR, networkReadyW, err = os.Pipe()
-		if err != nil {
-			if cleanupIO != nil {
-				cleanupIO()
-			}
-			return fmt.Errorf("network ready pipe: %w", err)
-		}
-		networkGoR, networkGoW, err = os.Pipe()
-		if err != nil {
-			_ = networkReadyR.Close()
-			_ = networkReadyW.Close()
-			if cleanupIO != nil {
-				cleanupIO()
-			}
-			return fmt.Errorf("network release pipe: %w", err)
-		}
-		cmd.ExtraFiles = append(cmd.ExtraFiles, networkReadyW, networkGoR)
-		cmd.Env = initNetworkEnvironment(os.Environ())
-	}
-	closeNetworkParentFiles := func() {
-		for _, file := range []*os.File{networkReadyR, networkReadyW, networkGoR, networkGoW} {
+	closePipes := func() {
+		for _, file := range []*os.File{usernsReadyR, usernsReadyW, usernsGoR, usernsGoW, networkReadyR, networkReadyW, networkGoR, networkGoW} {
 			if file != nil {
 				_ = file.Close()
 			}
 		}
 	}
-	defer closeNetworkParentFiles()
-
-	if err := cmd.Start(); err != nil {
+	failSetup := func(err error) error {
+		closePipes()
 		if cleanupIO != nil {
 			cleanupIO()
 		}
-		return fmt.Errorf("start: %w", err)
+		return err
+	}
+	if usernsHandshake {
+		usernsReadyR, usernsReadyW, err = os.Pipe()
+		if err != nil {
+			return failSetup(fmt.Errorf("user namespace ready pipe: %w", err))
+		}
+		usernsGoR, usernsGoW, err = os.Pipe()
+		if err != nil {
+			return failSetup(fmt.Errorf("user namespace release pipe: %w", err))
+		}
+	}
+	if networkHandshake {
+		networkReadyR, networkReadyW, err = os.Pipe()
+		if err != nil {
+			return failSetup(fmt.Errorf("network ready pipe: %w", err))
+		}
+		networkGoR, networkGoW, err = os.Pipe()
+		if err != nil {
+			return failSetup(fmt.Errorf("network release pipe: %w", err))
+		}
+	}
+	envAssignments := make([]string, 0, 6)
+	nextFD := 3
+	if usernsHandshake {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, usernsReadyW, usernsGoR)
+		envAssignments = append(envAssignments,
+			fmt.Sprintf("%s=%d", usernsReadyEnv, nextFD),
+			fmt.Sprintf("%s=%d", usernsGoEnv, nextFD+1),
+			fmt.Sprintf("%s=%d", usernsHostUIDEnv, os.Geteuid()),
+			fmt.Sprintf("%s=%d", usernsHostGIDEnv, os.Getegid()),
+		)
+		nextFD += 2
+	}
+	if networkHandshake {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, networkReadyW, networkGoR)
+		envAssignments = append(envAssignments,
+			fmt.Sprintf("CARDINAL_INIT_READY_FD=%d", nextFD),
+			fmt.Sprintf("CARDINAL_INIT_GO_FD=%d", nextFD+1),
+		)
+	}
+	// Always filter internal handshake variables from the inherited environment,
+	// even in rootful mode, so a stale host variable cannot activate a gate.
+	cmd.Env = initHandshakeEnvironment(os.Environ(), envAssignments...)
+	defer closePipes()
+
+	if err := cmd.Start(); err != nil {
+		return failSetup(fmt.Errorf("start: %w", err))
 	}
 	if cleanupIO != nil {
 		defer cleanupIO()
 	}
+	// The child owns these ends after exec. Close the parent copies so EOF
+	// and pipe readiness remain unambiguous.
+	if usernsHandshake {
+		_ = usernsReadyW.Close()
+		usernsReadyW = nil
+		_ = usernsGoR.Close()
+		usernsGoR = nil
+	}
 	if networkHandshake {
-		// The child owns these ends after exec. Close the parent copies so EOF
-		// and pipe readiness remain unambiguous.
 		_ = networkReadyW.Close()
 		networkReadyW = nil
 		_ = networkGoR.Close()
 		networkGoR = nil
+	}
+
+	childPID := 0
+	if usernsHandshake {
+		if err := awaitUsernsReady(usernsReadyR); err != nil {
+			c.abortStart(cmd)
+			return fmt.Errorf("container init user namespace handshake: %w", err)
+		}
+		_ = usernsReadyR.Close()
+		usernsReadyR = nil
+		childPID = c.resolveChildPID(cmd.Process.Pid)
+		if childPID <= 0 {
+			_ = releaseUserns(usernsGoW, false)
+			c.abortStart(cmd)
+			return fmt.Errorf("could not determine the container init process for user namespace mapping")
+		}
+		if err := applyUserNamespaceMappings(childPID, *rootlessPlan); err != nil {
+			_ = releaseUserns(usernsGoW, false)
+			c.abortStart(cmd)
+			return fmt.Errorf("rootless user namespace mapping failed: %w", err)
+		}
+		if err := releaseUserns(usernsGoW, true); err != nil {
+			c.abortStart(cmd)
+			return fmt.Errorf("release container init after user namespace mapping: %w", err)
+		}
+		_ = usernsGoW.Close()
+		usernsGoW = nil
+	}
+	if networkHandshake {
 		if err := awaitInitNetworkReady(networkReadyR); err != nil {
 			c.abortStart(cmd)
 			return fmt.Errorf("container init network handshake: %w", err)
 		}
+		_ = networkReadyR.Close()
+		networkReadyR = nil
 	}
 
-	childPID := c.resolveChildPID(cmd.Process.Pid)
+	if childPID <= 0 {
+		childPID = c.resolveChildPID(cmd.Process.Pid)
+	}
 	if childPID <= 0 {
 		c.abortStart(cmd)
 		return fmt.Errorf("could not determine the container init process")
@@ -304,15 +380,33 @@ func (c *Container) startInternal() error {
 	return c.runForeground(cmd)
 }
 
-func initNetworkEnvironment(env []string) []string {
-	filtered := make([]string, 0, len(env)+2)
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "CARDINAL_INIT_READY_FD=") || strings.HasPrefix(entry, "CARDINAL_INIT_GO_FD=") {
-			continue
-		}
-		filtered = append(filtered, entry)
+func initHandshakeEnvironment(env []string, assignments ...string) []string {
+	filtered := make([]string, 0, len(env)+len(assignments))
+	prefixes := []string{
+		"CARDINAL_INIT_READY_FD=",
+		"CARDINAL_INIT_GO_FD=",
+		usernsReadyEnv + "=",
+		usernsGoEnv + "=",
+		usernsHostUIDEnv + "=",
+		usernsHostGIDEnv + "=",
 	}
-	return append(filtered, "CARDINAL_INIT_READY_FD=3", "CARDINAL_INIT_GO_FD=4")
+	for _, entry := range env {
+		drop := false
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(entry, prefix) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			filtered = append(filtered, entry)
+		}
+	}
+	return append(filtered, assignments...)
+}
+
+func initNetworkEnvironment(env []string) []string {
+	return initHandshakeEnvironment(env, "CARDINAL_INIT_READY_FD=3", "CARDINAL_INIT_GO_FD=4")
 }
 
 func awaitInitNetworkReady(ready *os.File) error {
@@ -437,8 +531,13 @@ func (c *Container) buildUnshareCmd(merged string) (*exec.Cmd, error) {
 
 	unshareArgs := []string{
 		"--fork", "--pid", "--mount", "--uts", "--ipc", "--kill-child",
-		binPath, "init", c.ID, merged,
 	}
+	if IsRootless() {
+		// The rootless path must create a user namespace together with the
+		// other namespaces; the rootful argument list stays unchanged.
+		unshareArgs = append([]string{"--user"}, unshareArgs...)
+	}
+	unshareArgs = append(unshareArgs, binPath, "init", c.ID, merged)
 	if c.NetworkMode != "host" {
 		unshareArgs = append([]string{"--net"}, unshareArgs...)
 	}

@@ -97,10 +97,17 @@ func collectDiagnostics() []diagnostic {
 	return checks
 }
 
-// checkContainerUserNamespace reports the actual default container identity
-// model, not whether the host merely exposes user-namespace support. The
-// runtime does not currently map container IDs into a user namespace.
+// checkContainerUserNamespace reports the actual container identity model.
+// Rootless starts now create a user namespace and verify UID/GID maps (R1),
+// but rootful containers still run as host UID 0 without a user namespace.
 func checkContainerUserNamespace() diagnostic {
+	if container.IsRootless() {
+		return diagnostic{
+			name:   "container user namespace",
+			status: diagnosticWarn,
+			detail: "rootless starts use a mapped user namespace (R1), but rootless storage, cgroups and networking are still pending (R3-R5)",
+		}
+	}
 	return diagnostic{
 		name:   "container user namespace",
 		status: diagnosticWarn,
@@ -119,7 +126,9 @@ func checkStorageDrivers() []diagnostic {
 		return []diagnostic{{name: "storage driver", status: diagnosticFail, detail: "cp not found, vfs fallback unavailable"}}
 	}
 	checks := []diagnostic{{name: "storage driver", status: status, detail: fmt.Sprintf("%s (%s)", driver, detail)}}
-	if container.HelperAvailable() {
+	if container.IsRootless() {
+		checks = append(checks, diagnostic{name: "helper mount", status: diagnosticWarn, detail: "privileged sudo helper is never invoked in rootless mode; fuse-overlayfs/vfs only"})
+	} else if container.HelperAvailable() {
 		checks = append(checks, diagnostic{name: "helper mount", status: diagnosticOK, detail: "sudo available for privileged overlay mount"})
 	} else {
 		checks = append(checks, diagnostic{name: "helper mount", status: diagnosticWarn, detail: "sudo not found, helper mount unavailable"})
@@ -201,13 +210,21 @@ func checkRootless() []diagnostic {
 	if !container.IsRootless() {
 		return []diagnostic{{name: "rootless prerequisites", status: diagnosticWarn, detail: "not checked because cardinal is running as root"}}
 	}
-	warnings, failures := container.CheckRootlessPrereqs()
-	checks := make([]diagnostic, 0, len(warnings)+len(failures)+1)
-	if len(warnings) == 0 && len(failures) == 0 {
-		return []diagnostic{{name: "rootless prerequisites", status: diagnosticOK, detail: "required helpers and UID/GID mappings are present"}}
-	}
-	for _, failure := range failures {
-		checks = append(checks, diagnostic{name: "rootless prerequisite", status: diagnosticFail, detail: failure})
+	warnings, status, detail := container.RootlessPrereqsWithProbe()
+	checks := make([]diagnostic, 0, len(warnings)+2)
+	switch status {
+	case container.RootlessMappingVerified:
+		checks = append(checks, diagnostic{name: "rootless user namespace", status: diagnosticOK, detail: "mapping verified: " + detail})
+	case container.RootlessMappingUnsupported:
+		checks = append(checks, diagnostic{name: "rootless user namespace", status: diagnosticFail, detail: "user namespaces unsupported: " + detail})
+	case container.RootlessMappingPolicyDisabled:
+		checks = append(checks, diagnostic{name: "rootless user namespace", status: diagnosticFail, detail: "unprivileged user namespaces disabled by system policy: " + detail})
+	case container.RootlessMappingHelperMissing:
+		checks = append(checks, diagnostic{name: "rootless user namespace", status: diagnosticFail, detail: "mapping helper missing: " + detail})
+	case container.RootlessMappingSubordinateMiss:
+		checks = append(checks, diagnostic{name: "rootless user namespace", status: diagnosticFail, detail: "subordinate IDs unavailable: " + detail})
+	default:
+		checks = append(checks, diagnostic{name: "rootless user namespace", status: diagnosticFail, detail: "mapping rejected: " + detail})
 	}
 	for _, warning := range warnings {
 		checks = append(checks, diagnostic{name: "rootless prerequisite", status: diagnosticWarn, detail: warning})
