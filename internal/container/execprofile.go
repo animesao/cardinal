@@ -66,6 +66,9 @@ func buildExecProfileAtRoot(c *Container, root string) (*ExecProfile, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateRunningExecMapping(c.PID, uid, gid, hasUser); err != nil {
+		return nil, err
+	}
 	return &ExecProfile{
 		UID:          uid,
 		GID:          gid,

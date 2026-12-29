@@ -142,6 +142,12 @@ func (c *Container) startInternal() error {
 	if err != nil {
 		return err
 	}
+	if rootlessPlan != nil {
+		if err := validateRootlessContainerUser(*rootlessPlan, c.User, merged); err != nil {
+			c.abortStart(nil)
+			return fmt.Errorf("rootless container user mapping: %w", err)
+		}
+	}
 
 	cmd, err := c.buildUnshareCmd(merged)
 	if err != nil {
@@ -625,8 +631,10 @@ func (c *Container) setupIO(cmd *exec.Cmd) (func(), error) {
 // abortStart tears down everything that was set up for a container whose start
 // failed after unshare was already spawned.
 func (c *Container) abortStart(cmd *exec.Cmd) {
-	_ = cmd.Process.Kill()
-	_ = cmd.Wait()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
 	UnregisterDNSName(c.Name)
 	c.cleanupRootlessPorts()
 	c.killConsoleServe()

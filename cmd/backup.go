@@ -22,6 +22,7 @@ import (
 
 	"cardinal/internal/container"
 	"cardinal/internal/state"
+	"cardinal/internal/userns"
 )
 
 func Backup(args []string) {
@@ -544,6 +545,14 @@ func createContainerBackup(c *container.Container, output string) (retErr error)
 	defer func() {
 		container.LogAuditEvent(container.AuditEventBackup, c.ID, c.Name, retErr == nil, &container.AuditDetails{Labels: map[string]string{"operation": "create", "archive": output}}, retErr)
 	}()
+	var rootlessPlan *userns.Plan
+	if container.IsRootless() {
+		plan, err := container.LoadRootlessMappingPlan()
+		if err != nil {
+			return fmt.Errorf("load rootless ownership mapping: %w", err)
+		}
+		rootlessPlan = &plan
+	}
 	f, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("create archive: %w", err)
@@ -578,7 +587,7 @@ func createContainerBackup(c *container.Container, output string) (retErr error)
 	if mounted, err := os.Stat(dataMnt); err == nil && mounted.IsDir() {
 		upper = filepath.Join(dataMnt, "upper")
 	}
-	if err := addTreeToTar(tw, upper, "data"); err != nil {
+	if err := addTreeToTar(tw, upper, "data", rootlessPlan); err != nil {
 		return fmt.Errorf("archive writable data: %w", err)
 	}
 	for _, volume := range c.Volumes {
@@ -589,12 +598,14 @@ func createContainerBackup(c *container.Container, output string) (retErr error)
 			if filepath.Clean(volume.Source) == string(filepath.Separator) {
 				return fmt.Errorf("refusing to archive host root bind mount")
 			}
-			if err := addTreeToTar(tw, volume.Source, backupBindPrefix(volume)); err != nil {
+			// Bind mounts are host-backed data: keep their archive entries as
+			// host metadata and never translate or chown them.
+			if err := addTreeToTar(tw, volume.Source, backupBindPrefix(volume), nil); err != nil {
 				return fmt.Errorf("archive bind mount %s: %w", volume.Source, err)
 			}
 			continue
 		}
-		if err := addTreeToTar(tw, state.ResolveVolume(volume.Source), filepath.Join("volumes", volume.Source)); err != nil {
+		if err := addTreeToTar(tw, state.ResolveVolume(volume.Source), filepath.Join("volumes", volume.Source), rootlessPlan); err != nil {
 			return fmt.Errorf("archive volume %s: %w", volume.Source, err)
 		}
 	}
@@ -609,7 +620,7 @@ func backupBindPrefix(volume container.VolumeMount) string {
 	return filepath.Join("binds", target)
 }
 
-func addTreeToTar(tw *tar.Writer, source, prefix string) error {
+func addTreeToTar(tw *tar.Writer, source, prefix string, rootlessPlan *userns.Plan) error {
 	if _, err := os.Stat(source); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
@@ -632,6 +643,17 @@ func addTreeToTar(tw *tar.Writer, source, prefix string) error {
 			return err
 		}
 		h.Name = name
+		if rootlessPlan != nil {
+			st, ok := fi.Sys().(*syscall.Stat_t)
+			if !ok {
+				return fmt.Errorf("read host ownership for %s", path)
+			}
+			uid, gid, err := userns.ArchiveOwnershipToContainer(*rootlessPlan, uint64(st.Uid), uint64(st.Gid))
+			if err != nil {
+				return fmt.Errorf("translate ownership for %s: %w", path, err)
+			}
+			h.Uid, h.Gid = int(uid), int(gid)
+		}
 		if err := tw.WriteHeader(h); err != nil {
 			return err
 		}
@@ -649,6 +671,35 @@ func addTreeToTar(tw *tar.Writer, source, prefix string) error {
 		}
 		return nil
 	})
+}
+
+type backupOwner struct {
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
+}
+
+const backupOwnershipManifest = ".cardinal-ownership.json"
+
+func backupOwnerFromHeader(h *tar.Header) (backupOwner, error) {
+	if h.Uid < 0 || h.Gid < 0 || uint64(h.Uid) > userns.MaxID || uint64(h.Gid) > userns.MaxID {
+		return backupOwner{}, fmt.Errorf("backup entry %q has invalid ownership %d:%d", h.Name, h.Uid, h.Gid)
+	}
+	return backupOwner{UID: uint32(h.Uid), GID: uint32(h.Gid)}, nil
+}
+
+func readBackupOwnershipManifest(stage string) (map[string]backupOwner, error) {
+	data, err := os.ReadFile(filepath.Join(stage, backupOwnershipManifest))
+	if err != nil {
+		return nil, fmt.Errorf("read backup ownership manifest: %w", err)
+	}
+	var owners map[string]backupOwner
+	if err := json.Unmarshal(data, &owners); err != nil {
+		return nil, fmt.Errorf("parse backup ownership manifest: %w", err)
+	}
+	if owners == nil {
+		owners = map[string]backupOwner{}
+	}
+	return owners, nil
 }
 
 func writeTarBytes(tw *tar.Writer, name string, data []byte, mode int64) error {
@@ -842,6 +893,10 @@ func restoreContainerBackupWithOptions(c *container.Container, archivePath strin
 	if err != nil {
 		return err
 	}
+	owners, err := readBackupOwnershipManifest(stage)
+	if err != nil {
+		return err
+	}
 	var archived container.Container
 	if err := json.Unmarshal(metadata, &archived); err != nil {
 		return fmt.Errorf("invalid container metadata: %w", err)
@@ -855,15 +910,20 @@ func restoreContainerBackupWithOptions(c *container.Container, archivePath strin
 	if mounted, err := os.Stat(dataMnt); err == nil && mounted.IsDir() {
 		upper = filepath.Join(dataMnt, "upper")
 	}
-	if err := applyBackupTree(filepath.Join(stage, "data"), upper, false); err != nil {
+	var ownershipChanges []container.RestoreOwnership
+	changes, err := applyBackupTreeWithOwnership(filepath.Join(stage, "data"), upper, false, owners, "data")
+	if err != nil {
 		return fmt.Errorf("restore writable data: %w", err)
 	}
+	ownershipChanges = append(ownershipChanges, changes...)
 	for _, volume := range c.Volumes {
 		archiveRoot := filepath.Join("volumes", volume.Source)
+		archivePrefix := filepath.ToSlash(archiveRoot)
 		destination := state.ResolveVolume(volume.Source)
 		hostVolume := false
 		if strings.Contains(volume.Source, "/") || strings.Contains(volume.Source, "\\") {
-			archiveRoot = backupBindPrefix(volume)
+			archivePrefix = backupBindPrefix(volume)
+			archiveRoot = archivePrefix
 			destination = volume.Source
 			hostVolume = true
 		}
@@ -874,9 +934,16 @@ func restoreContainerBackupWithOptions(c *container.Container, archivePath strin
 		if err != nil {
 			return err
 		}
-		if err := applyBackupTree(source, destination, hostVolume); err != nil {
+		changes, err := applyBackupTreeWithOwnership(source, destination, hostVolume, owners, archivePrefix)
+		if err != nil {
 			return fmt.Errorf("restore volume %s: %w", volume.Source, err)
 		}
+		ownershipChanges = append(ownershipChanges, changes...)
+	}
+	// Bind mounts are never chowned; only writable data and named volumes are
+	// passed to ownership application.
+	if err := container.ApplyRestoreOwnership(ownershipChanges); err != nil {
+		return fmt.Errorf("restore ownership: %w", err)
 	}
 	return nil
 }
@@ -919,6 +986,7 @@ func extractBackupToStageWithLimits(stage, archivePath string, maxBytes int64, m
 
 	tr := tar.NewReader(gz)
 	var metadata []byte
+	owners := map[string]backupOwner{}
 	var extracted int64
 	entries := 0
 	for {
@@ -958,6 +1026,10 @@ func extractBackupToStageWithLimits(stage, archivePath string, maxBytes int64, m
 		if !allowedNamespace("data") && !allowedNamespace("volumes") && !allowedNamespace("binds") {
 			return nil, fmt.Errorf("unsafe backup entry %q", h.Name)
 		}
+		owner, err := backupOwnerFromHeader(h)
+		if err != nil {
+			return nil, err
+		}
 		target, err := container.SafeBackupPath(stage, h.Name)
 		if err != nil {
 			return nil, err
@@ -980,6 +1052,7 @@ func extractBackupToStageWithLimits(stage, archivePath string, maxBytes int64, m
 			if err := os.Chtimes(target, h.ModTime, h.ModTime); err != nil {
 				return nil, err
 			}
+			owners[entryName] = owner
 			continue
 		}
 		if h.FileInfo().Mode()&os.ModeSymlink != 0 {
@@ -992,6 +1065,7 @@ func extractBackupToStageWithLimits(stage, archivePath string, maxBytes int64, m
 			if err := os.Symlink(h.Linkname, target); err != nil {
 				return nil, err
 			}
+			owners[entryName] = owner
 			continue
 		}
 		if !h.FileInfo().Mode().IsRegular() {
@@ -1025,9 +1099,17 @@ func extractBackupToStageWithLimits(stage, archivePath string, maxBytes int64, m
 		if err := os.Chtimes(target, h.ModTime, h.ModTime); err != nil {
 			return nil, err
 		}
+		owners[entryName] = owner
 	}
 	if metadata == nil {
 		return nil, fmt.Errorf("backup is missing container.json")
+	}
+	manifest, err := json.Marshal(owners)
+	if err != nil {
+		return nil, fmt.Errorf("encode backup ownership manifest: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, backupOwnershipManifest), manifest, 0600); err != nil {
+		return nil, fmt.Errorf("write backup ownership manifest: %w", err)
 	}
 	return metadata, nil
 }
@@ -1051,19 +1133,20 @@ func validateBackupLink(name, link string, hostVolume bool) error {
 	return nil
 }
 
-func applyBackupTree(source, destination string, hostVolume bool) error {
+func applyBackupTreeWithOwnership(source, destination string, hostVolume bool, owners map[string]backupOwner, archivePrefix string) ([]container.RestoreOwnership, error) {
 	if _, err := os.Lstat(source); os.IsNotExist(err) {
-		return nil
+		return nil, nil
 	} else if err != nil {
-		return err
+		return nil, err
 	}
 	if err := container.RejectBackupSymlinkAncestors(destination, destination); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(destination, 0700); err != nil {
-		return err
+		return nil, err
 	}
-	return filepath.Walk(source, func(path string, sourceInfo os.FileInfo, walkErr error) error {
+	var changes []container.RestoreOwnership
+	err := filepath.Walk(source, func(path string, sourceInfo os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -1078,6 +1161,26 @@ func applyBackupTree(source, destination string, hostVolume bool) error {
 				return err
 			}
 		}
+		archiveKey := filepath.ToSlash(archivePrefix)
+		if rel != "." {
+			archiveKey = filepath.ToSlash(filepath.Join(archivePrefix, rel))
+		}
+		addOwner := func(symlink bool) {
+			if hostVolume {
+				return
+			}
+			owner, ok := owners[archiveKey]
+			if !ok {
+				return
+			}
+			changes = append(changes, container.RestoreOwnership{
+				Path:    target,
+				UID:     owner.UID,
+				GID:     owner.GID,
+				Mode:    uint32(sourceInfo.Mode().Perm()),
+				Symlink: symlink,
+			})
+		}
 		if sourceInfo.IsDir() {
 			if err := os.MkdirAll(target, 0700); err != nil {
 				return err
@@ -1085,7 +1188,11 @@ func applyBackupTree(source, destination string, hostVolume bool) error {
 			if err := os.Chmod(target, sourceInfo.Mode().Perm()); err != nil {
 				return err
 			}
-			return os.Chtimes(target, sourceInfo.ModTime(), sourceInfo.ModTime())
+			if err := os.Chtimes(target, sourceInfo.ModTime(), sourceInfo.ModTime()); err != nil {
+				return err
+			}
+			addOwner(false)
+			return nil
 		}
 		if sourceInfo.Mode()&os.ModeSymlink != 0 {
 			link, err := os.Readlink(path)
@@ -1095,7 +1202,11 @@ func applyBackupTree(source, destination string, hostVolume bool) error {
 			if err != nil {
 				return err
 			}
-			return atomicRestoreSymlink(target, link)
+			if err := atomicRestoreSymlink(target, link); err != nil {
+				return err
+			}
+			addOwner(true)
+			return nil
 		}
 		if !sourceInfo.Mode().IsRegular() {
 			return fmt.Errorf("unsupported staged entry %q", rel)
@@ -1142,8 +1253,10 @@ func applyBackupTree(source, destination string, hostVolume bool) error {
 			return err
 		}
 		removeTemp = false
+		addOwner(false)
 		return nil
 	})
+	return changes, err
 }
 
 func atomicRestoreSymlink(target, link string) error {

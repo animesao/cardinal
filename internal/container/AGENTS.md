@@ -20,6 +20,7 @@ This package is Linux-only. Every runtime file carries `//go:build linux`.
 | `start.go` | Start policy, filesystem setup, `unshare` launch, networking handshake, console/cleanup |
 | `init.go` | In-namespace PID 1: mounts, `pivot_root`, capabilities, user, `no_new_privs`, readonly rootfs, seccomp, `execve` |
 | `rootless_init_mounts.go` | Rootless init mounts: minimal `/dev` tmpfs with host pseudo-device binds, `proc`/`sysfs`/`devpts`; `internal/initmount` holds the plan |
+| `rootless_ownership.go` | R2 ownership validation, rootless secret/named-volume ownership checks, restore ownership application and internal userns ownership helper; `internal/userns/ownership.go` holds pure translation |
 | `security_policy.go` | Dangerous-capability blocklist and explicit `--allow-*` policy shared by CLI and API |
 | `seccomp.go` | cBPF compiler, default deny-list, `ApplyDefaultSeccompProfile` |
 | `seccomp_arch_*.go` | Per-architecture syscall numbers; do not invent numbers, use `x/sys/unix` |
@@ -70,6 +71,9 @@ in-namespace init process. It is not a user-facing command.
   `CARDINAL_ALLOWED_HOST_PATHS` is the only operator override.
 - Rootless mode rejects user-defined bridge networks. Preserve the fail-closed
   error unless rootless networking is actually implemented and tested.
+- Rootless ownership chown applies only to named volumes, secret/config files
+  and restored writable data/named volumes. Bind and NFS mounts are never
+  chowned, and unmapped IDs or single-ID maps for non-root users fail closed.
 
 ## Verification
 

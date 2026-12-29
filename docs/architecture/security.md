@@ -74,9 +74,10 @@ not a substitute for rootless mode.
 ## Rootless user namespace mapping (R1)
 
 **Partial:** implemented in the rootless start path, but rootless execution is
-still blocked by ownership, storage and networking prerequisites (see
-[`runtime.md`](runtime.md) and `T-13`–`T-17`). The rootful path still creates no
-user namespace.
+still blocked by storage and networking prerequisites (see
+[`runtime.md`](runtime.md) and `T-13`–`T-17`). Ownership translation (R2) is
+implemented with Linux kernel verification pending. The rootful path still
+creates no user namespace.
 
 - The parent validates a mapping plan from `/etc/subuid` and `/etc/subgid`
   before spawning the namespaced child. Container ID 0 maps only to the
@@ -108,6 +109,33 @@ can fail. This is required for the unprivileged mapping path and is recorded as
 `T-20`. A user namespace does not eliminate shared-kernel risk: a kernel,
 namespace or helper bug can still compromise the host. R1 behavior is not yet
 verified on a Linux kernel in this workspace.
+
+## Rootless ownership translation (R2)
+
+**Partial:** implemented in the rootless ownership, init and backup/restore
+paths; Linux kernel execution is NOT RUN on the Windows workspace and R3/R5
+still block full rootless start.
+
+- Pure translation helpers in `internal/userns/ownership.go` map container IDs
+  to host IDs (`0` to the invoking euid, `x > 0` to the subordinate range) and
+  back. Unmapped IDs fail closed. A single-ID map is refused when the image or
+  `--user` identity is non-root; there is no implicit fallback.
+- Rootless start validates the resolved image/`--user` identity against the
+  mapping plan before spawning init. Rootless init repeats the check from
+  `/proc/self/uid_map`/`gid_map` before chown or setuid.
+- Named volumes receive ownership changes only inside the rootless user
+  namespace and fail closed on chown errors. Bind and NFS mounts are never
+  chowned. Secret/config files with configured UID/GID are chowned by rootless
+  init inside the user namespace instead of the unprivileged host parent.
+- Rootless backups translate host ownership to container-relative IDs for
+  writable data and named volumes. Bind mounts never produce ownership
+  changes. Rootless restore validates archive IDs against the plan and applies
+  them through a mapped user namespace helper (`newuidmap`/`newgidmap`, no host
+  root); rootful restore applies archive IDs directly. Restoring a rootful
+  backup with IDs outside the rootless subordinate range fails closed.
+- Mapping validation is used for running-container exec profiles; rootless
+  `exec` namespace entry remains a lifecycle follow-up. Rootful containers
+  keep direct ownership behavior and do not create a user namespace.
 
 ## Rootless delegated cgroups (R4)
 

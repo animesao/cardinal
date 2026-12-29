@@ -9,7 +9,7 @@ This file records places where documentation and code disagree, plus known
 technical gaps. It is a register, not a roadmap. Label each item with the fact
 status from the root `AGENTS.md` and point to evidence.
 
-Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; baseline review 2026-12-17, branch `arena/6b17a562-cardinal`, baseline `763f1ebc`). Items marked
+Last reviewed: 2026-12-29 (R2 ownership update on `work/rootless-runtime-r2-ownership`; baseline review 2026-12-17, branch `arena/6b17a562-cardinal`, baseline `763f1ebc`). Items marked
 "Resolved" are historical findings retained for traceability; their old descriptions and actions are not current instructions. The technical gaps below remain a register to re-verify against source before acting.
 
 ## Documentation drift
@@ -262,7 +262,8 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 
 ### T-12 — Rootless path never creates a user namespace or ID mappings
 
-- **Status:** Partial (critical; R1 user namespace and mapping implemented 2026-12-29; full rootless start still blocked by T-13, T-14, T-15 and T-17).
+- **Status:** Partial (critical; R1 user namespace and mapping and R2 ownership translation implemented 2026-12-29; full rootless start still blocked by T-13, T-14, T-15 and T-17).
+- **R2 update (2026-12-29):** `internal/userns/ownership.go` adds bidirectional container/host ID translation, unmapped-ID failures and refusal of single-ID maps for non-root image/`--user` identities (unit tests pass on Windows). Image `USER` is copied into container state; rootless start and rootless init validate the resolved user against the mapping before chown/setuid. Rootless init chowns named volumes and configured secrets inside the user namespace and fails closed; bind/NFS mounts are never chowned. Backups translate ownership to container IDs for writable data and named volumes; restore records archive ownership and applies it directly rootful or through a mapped userns helper rootless. Linux kernel verification of tests #2–#6 and the backup/restore round trip is NOT RUN on this Windows host; R3/R5 still block full rootless start.
 - **R1 update (2026-12-29):** `buildUnshareCmd` adds `--user` in rootless mode; `internal/container/userns.go` load/validates a multi-range plan from `/etc/subuid`/`/etc/subgid`, invokes `newuidmap`/`newgidmap` against the namespaced child, writes `setgroups=deny` before `gid_map`, verifies readback, and gates init through inherited pipes with inside verification. `internal/userns` holds pure mapping validation with unit tests; `internal/container/userns_linux_test.go` holds Linux integration tests. Rootless launch is still not functional because cgroup, storage, networking and init blockers remain, and R1 kernel behavior was not verified on this Windows host.
 - **Evidence:** `buildUnshareCmd` (`internal/container/start.go`) passes
   `--fork --pid --mount --uts --ipc --kill-child [--net]` and no `--user`.
@@ -276,9 +277,9 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 - **Impact:** an unprivileged `unshare --mount --pid` fails with EPERM; no
   rootless container can start. Even a single-ID map would not support images
   that run a non-root user.
-- **Action:** implement R1/R2: create the user namespace with the other
-  namespaces, write multi-range maps via `newuidmap`/`newgidmap`, gate init
-  until maps are written, and fail closed when subordinate IDs are unavailable.
+- **Action:** complete rootless execution with R3 storage, R5 networking and
+  Linux kernel verification of R2 ownership translation; keep the mapping and
+  ownership paths fail-closed when subordinate IDs are unavailable.
 
 ### T-13 — Rootless cgroup setup targets root-owned paths
 
@@ -350,8 +351,8 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 
 ### T-17 — Namespace init is not user-namespace aware
 
-- **Status:** Partial (mount handling implemented 2026-12-29 on `work/rootless-runtime-t17-init-mounts`; Linux kernel behavior NOT RUN on the Windows host; named-volume ownership translation remains R2).
-- **T-17 update (2026-12-29):** rootless `InitContainer` now prepares a minimal `/dev` tmpfs before `pivot_root` with bind mounts of host `null`/`zero`/`full`/`random`/`urandom`/`tty` and standard symlinks, and never mounts or prunes `devtmpfs`. It mounts `proc`, required `sysfs` (explicit fail-closed error) and a new `devpts` instance (`newinstance,ptmxmode=0666,mode=0620`). `/proc/sys` and `/sys` read-only remounts remain fail-closed. Rootless `/dev/shm` and `/dev/mqueue` use direct syscalls (`ApplyRootlessDeviceRestrictions`), not `mount(8)`. Rootful init keeps the old mount sequence. The mount plan lives in `internal/initmount` with unit tests; Linux tests cover handshake detection and `/dev` target validation (compiled, NOT RUN on Windows). Rootless start is still blocked by R2 ownership, R3 storage and R5 networking.
+- **Status:** Partial (mount handling implemented 2026-12-29 on `work/rootless-runtime-t17-init-mounts`; R2 ownership translation implemented 2026-12-29 on `work/rootless-runtime-r2-ownership`; Linux kernel behavior NOT RUN on the Windows host).
+- **T-17 update (2026-12-29):** rootless `InitContainer` now prepares a minimal `/dev` tmpfs before `pivot_root` with bind mounts of host `null`/`zero`/`full`/`random`/`urandom`/`tty` and standard symlinks, and never mounts or prunes `devtmpfs`. It mounts `proc`, required `sysfs` (explicit fail-closed error) and a new `devpts` instance (`newinstance,ptmxmode=0666,mode=0620`). `/proc/sys` and `/sys` read-only remounts remain fail-closed. Rootless `/dev/shm` and `/dev/mqueue` use direct syscalls (`ApplyRootlessDeviceRestrictions`), not `mount(8)`. Rootful init keeps the old mount sequence. The mount plan lives in `internal/initmount` with unit tests; Linux tests cover handshake detection and `/dev` target validation (compiled, NOT RUN on Windows). R2 now applies named-volume and secret ownership from rootless init inside the user namespace (compiled; Linux runtime NOT RUN). Rootless start is still blocked by R3 storage and R5 networking.
 - **Evidence:** `InitContainer` (`internal/container/init.go`) previously mounted
   `devtmpfs` (not mountable in a non-initial userns), required `sysfs`,
   mounted `devpts` without `newinstance`, called `PruneDevtmpfs` on `/dev`,
@@ -361,16 +362,17 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 - **Impact:** after R1/R4, old init steps would fail or behave wrongly inside
   an unprivileged userns; the rootless mount path now fails closed instead of
   silently skipping protections. Named-volume ownership still needs R2.
-- **Remaining action:** verify the rootless init mounts on a Linux kernel
-  (host device bind mounts, `sysfs`, `devpts`, `/proc/sys` and `/sys`
-  read-only remounts, `/dev/shm` and `/dev/mqueue`) and implement R2 ownership
-  translation.
+- **Remaining action:** verify the rootless init mounts and R2 ownership
+  behavior on a Linux kernel (host device bind mounts, `sysfs`, `devpts`,
+  `/proc/sys` and `/sys` read-only remounts, `/dev/shm`, `/dev/mqueue`,
+  named-volume chown and backup/restore ownership).
 
 ### T-18 — No rootless tests or CI exist
 
 - **Status:** Partial (R1/R4 added unit and Linux tests 2026-12-29; no Linux execution or CI job yet).
 - **R1 update (2026-12-29):** `internal/userns/map_test.go` covers parsing, validation, mapping generation, formatting and readback verification (runs on any OS). `internal/container/userns_linux_test.go` adds non-root Linux flow, abort and no-leak tests. The Linux tests have not been executed (Windows host, no WSL/Docker) and `.github/workflows/e2e.yml` remains rootful only; R8 CI is still open.
 - **R4 update (2026-12-29):** `internal/cgroupv2/cgroup_test.go` covers cgroup v2 path parsing, safe children, controller planning and fail-closed decisions (runs on any OS). `internal/container/cgroup_delegation_linux_test.go` covers delegated preparation, shared-cgroup rejection, missing controllers, probe states, leaf limits and a real delegated-kernel integration test. Linux execution remains NOT RUN on this Windows host; R8 CI is still open.
+- **R2 update (2026-12-29):** `internal/userns/ownership_test.go` covers bidirectional ID translation, unmapped IDs, single-ID refusal for non-root users and archive ownership translation (runs and passes on any OS). `cmd/backup_ownership_test.go` covers extraction ownership recording, invalid ownership rejection, rootless archive translation and bind-mount no-chown collection; `internal/container/ownership_linux_test.go` covers mapping validation, restore ownership validation and a real rootless ownership round-trip helper test. Linux tests were compiled only and NOT RUN on this Windows host; R8 CI is still open.
 - **Evidence:** no test matches `Rootless`; `TestContainerLifecycleE2E`
   (`internal/container/lifecycle_e2e_test.go`) skips unless euid is 0;
   `.github/workflows/e2e.yml` runs every smoke step with `sudo -E` as root.
@@ -397,7 +399,7 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 - **Status:** Implemented limitation (2026-12-29 R1).
 - **Evidence:** `applyUserNamespaceMappings` (`internal/container/userns.go`) writes `deny` to `/proc/<pid>/setgroups` before `gid_map` and verifies the policy; `verifyMappedRootIdentity` requires `deny` inside the namespace (see `docs/architecture/security.md`).
 - **Impact:** inside a rootless namespace `setgroups(2)` returns `EPERM` permanently. Workloads that change supplementary groups (`newgrp`, some package managers or user-switch tools) can fail; group membership cannot be adjusted from inside the container.
-- **Action:** document for users in R2/R7, test representative images, and keep the explicit `deny` policy; do not re-enable setgroups without a reviewed design.
+- **Action:** document for users in R7, test representative images, and keep the explicit `deny` policy; do not re-enable setgroups without a reviewed design. The R2 usage mirrors now document this limitation.
 
 ## Static audit warnings (last observed locally)
 

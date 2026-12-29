@@ -274,14 +274,42 @@ T-17 rootless init mount handling (2026-12-29, partial):
   `mount(8)`; rootful init keeps its existing mount sequence;
 - the mount plan is platform-neutral in `internal/initmount` with unit tests,
   and Linux tests cover rootless init detection and `/dev` target validation.
-  Kernel execution was NOT RUN on the Windows host; named-volume ownership
-  translation remains R2, and rootless start is still blocked by R2/R3/R5.
+  Kernel execution was NOT RUN on the Windows host, and rootless start is still
+  blocked by R3/R5.
+
+R2 ownership translation (2026-12-29, partial):
+
+- `internal/userns/ownership.go` translates container IDs to host IDs and back
+  (`0 <-> euid`, `x > 0 <-> subordinate range`), rejects unmapped IDs, and
+  refuses a single-ID map when an image or `--user` identity is non-root; unit
+  tests run on any OS and pass on Windows;
+- image `USER` is copied into container state when no explicit user is set;
+  rootless start validates the resolved user against the mapping plan before
+  spawning, and rootless init validates it again against `/proc/self/uid_map`
+  and `gid_map` before chown or setuid;
+- rootless init applies named-volume ownership inside the user namespace and
+  fails closed if the configured user is unmapped or chown fails; bind and NFS
+  mounts are never chowned; secret/config ownership is also applied inside the
+  user namespace;
+- backups translate host ownership to container IDs for writable data and
+  named volumes; bind mounts keep host metadata and are never chowned. Restore
+  records archive ownership in a staging manifest, validates it against the
+  plan, and applies it directly in rootful mode or through a mapped user
+  namespace helper in rootless mode; cross-mode restores require archive IDs
+  to fit the target mapping (rootful -> rootless) or use container IDs
+  (rootless -> rootful);
+- Linux kernel execution, the #2–#6 matrix and the backup/restore ownership
+  round trip were NOT RUN on the Windows host; the Linux ownership tests were
+  compiled only. `fs` and `stats` expose no numeric owner fields, and `cp`
+  archives are produced/consumed inside the container view; rootless exec
+  mapping validation is present, but full rootless `exec` namespace entry is
+  still part of lifecycle follow-up.
 
 The following rootless blockers remain (`T-13`–`T-19` in
 `docs/status/known-issues.md`):
 
-- rootless ownership translation is not implemented (R2; named-volume chown
-  and host-tool ownership translation remain open);
+- R2 Linux verification and remaining host-tool checks remain open (full
+  rootless start is blocked by R3/R5);
 - rootless storage selection is not implemented (VFS copy replaces the removed
   privileged fallback and still runs without explicit consent; FUSE is not
   supervised);

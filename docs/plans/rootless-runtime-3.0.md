@@ -886,6 +886,15 @@ and all existing tests passing.
 
 ### R2 — UID/GID Mapping and Filesystem Ownership
 
+- **Implementation status (2026-12-29):** `Partial` — pure forward/reverse
+  ownership translation and single-ID refusal (`internal/userns/ownership.go`),
+  image `USER` handling, start/init mapping validation, rootless named-volume
+  and secret ownership inside the user namespace, and backup/restore ownership
+  translation with a mapped restore ownership helper were implemented on
+  `work/rootless-runtime-r2-ownership`. Bind mounts are never chowned. Linux
+  kernel execution and the full #2–#6/backup round-trip matrix were NOT RUN on
+  the Windows host; R3 storage and R5 networking still block full rootless
+  start. See `docs/work/active/rootless-runtime-r2-ownership-handoff.md`.
 - **Files:** `internal/container/rootless.go` (`GetRootlessUIDMappings`),
   `internal/container/start.go`, `internal/container/init.go`,
   `internal/container/volumes.go`, backup/restore code, `internal/container/cp.go`,

@@ -525,6 +525,11 @@ func InitContainer(id, merged string) error {
 	if err := json.Unmarshal(cfgData, &cfg); err != nil {
 		return fmt.Errorf("parse image config: %w", err)
 	}
+	// Older containers did not copy the image USER into container state.
+	// Use the image user when no explicit container user was configured.
+	if c.User == "" {
+		c.User = cfg.Config.User
+	}
 
 	c.Env = append(cfg.Config.Env, c.Env...)
 
@@ -590,16 +595,29 @@ func InitContainer(id, merged string) error {
 	if err != nil {
 		return err
 	}
+	if rootlessInit {
+		if err := validateRootlessInitUser(resolvedUID, resolvedGID, hasUser); err != nil {
+			return fmt.Errorf("validate rootless container user mapping: %w", err)
+		}
+		if err := applyRootlessSecretOwnership(c); err != nil {
+			return err
+		}
+	}
 
 	// Bind and NFS mounts are host-backed data: never recursively chmod or
 	// chown them. Named volumes are runtime-owned and may receive copy-up
-	// ownership for an explicitly configured non-root user.
+	// ownership for an explicitly configured non-root user. Rootless init
+	// applies container IDs inside the mapped user namespace and fails closed
+	// when ownership cannot be applied; rootful keeps its best-effort warning.
 	if hasUser && resolvedUID != 0 {
 		for _, vol := range c.Volumes {
 			if vol.Type != VolumeTypeVolume {
 				continue
 			}
 			if err := os.Lchown(vol.Target, resolvedUID, resolvedGID); err != nil {
+				if rootlessInit {
+					return fmt.Errorf("chown named volume %s in rootless user namespace: %w", vol.Target, err)
+				}
 				log.Warn("chown named volume %s: %v", vol.Target, err)
 			}
 			if err := filepath.Walk(vol.Target, func(path string, info os.FileInfo, walkErr error) error {
@@ -611,6 +629,9 @@ func InitContainer(id, merged string) error {
 				}
 				return os.Lchown(path, resolvedUID, resolvedGID)
 			}); err != nil {
+				if rootlessInit {
+					return fmt.Errorf("chown named volume contents %s in rootless user namespace: %w", vol.Target, err)
+				}
 				log.Warn("chown named volume contents %s: %v", vol.Target, err)
 			}
 		}

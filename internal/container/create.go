@@ -46,6 +46,12 @@ func New(img *image.Image, opts CreateOpts) *Container {
 			}
 		}
 	}
+	user := opts.User
+	if user == "" {
+		if cfg, err := image.ReadConfig(img.Name, img.Tag); err == nil {
+			user = cfg.Config.User
+		}
+	}
 	cmd := opts.Cmd
 	if len(cmd) == 0 {
 		if cfg, err := image.ReadConfig(img.Name, img.Tag); err == nil {
@@ -103,7 +109,7 @@ func New(img *image.Image, opts CreateOpts) *Container {
 		CapDrop:            opts.CapDrop,
 		AllowDangerousCaps: opts.AllowDangerousCaps,
 		AllowRoot:          opts.AllowRoot,
-		User:               opts.User,
+		User:               user,
 		ReadonlyRootfs:     opts.ReadonlyRootfs,
 		NoNewPrivileges:    opts.NoNewPrivileges,
 		Sysctls:            opts.Sysctls,

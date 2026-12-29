@@ -116,6 +116,13 @@ func (c *Container) InjectSecrets(rootfs string) error {
 			return fmt.Errorf("write secret %s: %w", sm.Target, err)
 		}
 
+		// Rootless init cannot chown host-backed files from the unprivileged
+		// parent. InitContainer applies the configured ownership inside the
+		// mapped user namespace after pivot_root.
+		if IsRootless() {
+			continue
+		}
+
 		// Chown if uid/gid specified
 		if sm.UID != "" || sm.GID != "" {
 			uid := -1

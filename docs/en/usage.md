@@ -1202,9 +1202,17 @@ cardinal ...` or a user systemd unit with `Delegate=yes`. Required controllers
 delegation or controllers fail closed. Rootless init mounts (T-17) now use a
 minimal tmpfs `/dev` with host pseudo-device bind mounts, a new `devpts`
 instance, required `sysfs`, and direct-syscall device restrictions; Linux
-kernel verification is still pending. Rootless ownership translation (R2),
-storage selection (R3), and userspace networking (R5) remain missing, so
-`cardinal run` as a normal user still fails. Use `sudo cardinal ...`
+kernel verification is still pending. Stage R2 adds ownership translation:
+image `USER` and `--user` identities must be covered by the mapping (a
+single-ID map is refused for non-root users), named volumes and secrets are
+chowned inside the user namespace, bind mounts are never chowned, and backups
+store container-relative ownership for writable data and named volumes.
+Rootless restore applies ownership through a mapped user namespace; rootful
+backups restored as rootless must use IDs covered by the subordinate range.
+Linux kernel verification of R2 is still pending. `setgroups` is denied inside
+rootless user namespaces, so tools that rely on supplementary groups can fail.
+Rootless storage selection (R3) and userspace networking (R5) remain missing,
+so `cardinal run` as a normal user still fails. Use `sudo cardinal ...`
 (rootful mode). `cardinal doctor` runs a real mapping probe and a delegated
 cgroup probe. The design is in
 [`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).
