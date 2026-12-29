@@ -64,6 +64,9 @@ func CheckRootlessPrereqs() ([]string, []string) {
 	if msg := rootlessMappingError(status, detail); msg != "" {
 		errors = append(errors, msg)
 	}
+	if cgStatus, cgDetail := ProbeRootlessCgroupDelegation(); cgStatus != RootlessCgroupNotRootless && cgStatus != RootlessCgroupAvailable {
+		errors = append(errors, "rootless cgroup delegation ("+string(cgStatus)+"): "+cgDetail)
+	}
 	return warnings, errors
 }
 

@@ -130,6 +130,12 @@ func (c *Container) startInternal() error {
 			return fmt.Errorf("rootless user namespace mapping: %w", err)
 		}
 		rootlessPlan = &plan
+		// Prepare the delegated cgroup before spawning unshare or helper
+		// processes, so the delegated base contains only this process when
+		// controllers must be enabled.
+		if _, err := prepareRootlessCgroup(c.MemoryLimit, c.CPUCount); err != nil {
+			return fmt.Errorf("rootless cgroup delegation: %w", err)
+		}
 	}
 
 	merged, err := c.setupFilesystem()

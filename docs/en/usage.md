@@ -1189,17 +1189,21 @@ ufw status
 
 ### Rootless mode
 
-Rootless mode is still not functional in this release. Stage R1 implements the
-user namespace foundation: a non-root start creates a user namespace with the
-other namespaces, writes multi-range UID/GID mappings with
-`newuidmap`/`newgidmap` from `/etc/subuid` and `/etc/subgid`, sets
+Rootless mode is still not functional in this release. Stage R1 creates a
+user namespace with the other namespaces, writes multi-range UID/GID mappings
+with `newuidmap`/`newgidmap` from `/etc/subuid` and `/etc/subgid`, sets
 `setgroups` to `deny`, verifies the mappings, and blocks container init until
-verification succeeds. Rootless storage selection (R3), delegated cgroups (R4),
+verification succeeds. Stage R4 adds delegated cgroup v2: a non-root start
+requires a delegated cgroup whose directory, `cgroup.procs` and
+`cgroup.subtree_control` are writable. Run cardinal in a dedicated delegated
+scope or service, for example `systemd-run --user --scope -p Delegate=yes --
+cardinal ...` or a user systemd unit with `Delegate=yes`. Required controllers
+(`pids`, plus `memory`/`cpu` for requested limits) must be available; missing
+delegation or controllers fail closed. Rootless storage selection (R3),
 userspace networking (R5), and user-namespace-aware init mounts remain missing,
 so `cardinal run` as a normal user still fails. Use `sudo cardinal ...`
-(rootful mode). `cardinal doctor` runs a real mapping probe and distinguishes
-unsupported user namespaces, policy restrictions, missing helpers, missing
-subordinate IDs and rejected mappings. The design is in
+(rootful mode). `cardinal doctor` runs a real mapping probe and a delegated
+cgroup probe. The design is in
 [`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).
 
 ### Comparison with Docker

@@ -282,7 +282,8 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 
 ### T-13 — Rootless cgroup setup targets root-owned paths
 
-- **Status:** Partial (critical; 2026-12-29 R0 audit).
+- **Status:** Partial (R4 delegated cgroup v2 implemented 2026-12-29; full rootless start still blocked by T-14, T-15 and T-17; R4 kernel execution not verified on the Windows host).
+- **R4 update (2026-12-29):** `internal/container/cgroup_delegation.go` discovers the current cgroup v2 path from `/proc/self/cgroup`, requires a writable delegated base with the required controllers, moves the Cardinal process to `<base>/cardinal-manager` only when it is the sole member, enables controllers fail-closed, and creates per-container leaves under `<base>/cardinal/<id>`. Rootful setup (`/sys/fs/cgroup/cardinal/<id>`) is unchanged. `internal/cgroupv2` holds pure parsing/planning with unit tests; `internal/container/cgroup_delegation_linux_test.go` adds fake-filesystem tests plus a delegated-kernel integration test (NOT RUN on this Windows host). `cardinal doctor` now probes delegated readiness.
 - **Evidence:** `internal/container/cgroup.go` uses
   `/sys/fs/cgroup/cardinal`, writes `/sys/fs/cgroup/cgroup.subtree_control`,
   and requires `pids` even when no limits were requested;
@@ -332,8 +333,9 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 
 ### T-16 — Rootless preflight and `doctor` validate presence, not behavior
 
-- **Status:** Partial (mapping probe implemented in R1 2026-12-29; cgroup/overlay/network probes remain).
+- **Status:** Partial (mapping probe implemented in R1 and delegated cgroup probe in R4 2026-12-29; overlay/network probes remain).
 - **R1 update (2026-12-29):** `CheckRootlessPrereqs` now uses `ProbeRootlessMapping()`, which spawns a short-lived `unshare --user` child and applies/verifies the real mapping plan. `cardinal doctor` reports separate outcomes for unsupported user namespaces, system policy, missing mapping helpers, missing subordinate IDs, rejected mappings and verified mappings. Overlay, cgroup and network probes and a separate UNSUPPORTED status in `doctor` remain for R8.
+- **R4 update (2026-12-29):** `ProbeRootlessCgroupDelegation()` reports delegated cgroup readiness without mutating cgroups; `cardinal doctor` adds a `rootless cgroup delegation` row that distinguishes unsupported cgroup v2, missing delegation, missing controllers, blocked shared cgroups and available delegation. `CheckRootlessPrereqs` also includes non-available delegated cgroup status. Overlay and network probes remain for R8.
 - **Evidence:** `CheckRootlessPrereqs` (`internal/container/rootless.go:23`)
   only checks binaries and text lines in `/etc/subuid`/`subgid`;
   `cmd/doctor.go:201` maps missing `newuidmap`/`newgidmap` to FAIL and other
@@ -364,8 +366,9 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 
 ### T-18 — No rootless tests or CI exist
 
-- **Status:** Partial (R1 added unit and Linux integration tests 2026-12-29; no Linux execution or CI job yet).
+- **Status:** Partial (R1/R4 added unit and Linux tests 2026-12-29; no Linux execution or CI job yet).
 - **R1 update (2026-12-29):** `internal/userns/map_test.go` covers parsing, validation, mapping generation, formatting and readback verification (runs on any OS). `internal/container/userns_linux_test.go` adds non-root Linux flow, abort and no-leak tests. The Linux tests have not been executed (Windows host, no WSL/Docker) and `.github/workflows/e2e.yml` remains rootful only; R8 CI is still open.
+- **R4 update (2026-12-29):** `internal/cgroupv2/cgroup_test.go` covers cgroup v2 path parsing, safe children, controller planning and fail-closed decisions (runs on any OS). `internal/container/cgroup_delegation_linux_test.go` covers delegated preparation, shared-cgroup rejection, missing controllers, probe states, leaf limits and a real delegated-kernel integration test. Linux execution remains NOT RUN on this Windows host; R8 CI is still open.
 - **Evidence:** no test matches `Rootless`; `TestContainerLifecycleE2E`
   (`internal/container/lifecycle_e2e_test.go`) skips unless euid is 0;
   `.github/workflows/e2e.yml` runs every smoke step with `sudo -E` as root.

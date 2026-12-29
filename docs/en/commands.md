@@ -508,7 +508,7 @@ cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" --tls-cert /etc/card
 
 ### `cardinal doctor [--strict]` and `cardinal security check [--strict]`
 
-Run read-only host/runtime checks. The commands inspect permissions, required Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites, container identity isolation, and API exposure. In rootless mode they run a real user namespace mapping probe and distinguish unsupported kernels, system policy, missing mapping helpers, missing subordinate IDs, rejected mappings and verified mappings. Rootful containers have no user namespace and default to host UID 0 unless `--user` is set. The commands never install packages or start/stop containers. Exit status is non-zero for failures; `--strict` also treats warnings as failures.
+Run read-only host/runtime checks. The commands inspect permissions, required Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites, container identity isolation, and API exposure. In rootless mode they run a real user namespace mapping probe and a delegated cgroup v2 probe; they distinguish unsupported kernels, system policy, missing mapping helpers, missing subordinate IDs, rejected mappings, missing cgroup delegation/controllers and verified mappings. Rootful containers have no user namespace and default to host UID 0 unless `--user` is set. The commands never install packages or start/stop containers. Exit status is non-zero for failures; `--strict` also treats warnings as failures.
 
 ```bash
 cardinal doctor

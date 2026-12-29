@@ -109,6 +109,29 @@ can fail. This is required for the unprivileged mapping path and is recorded as
 namespace or helper bug can still compromise the host. R1 behavior is not yet
 verified on a Linux kernel in this workspace.
 
+## Rootless delegated cgroups (R4)
+
+**Partial:** implemented for the rootless start path; rootless execution is
+still blocked by storage, networking and init prerequisites (`T-14`, `T-15`,
+`T-17`). Rootful cgroup setup is unchanged.
+
+- Cardinal reads `/proc/self/cgroup`, requires the cgroup v2 unified entry and
+  checks that the delegated base directory, `cgroup.procs` and
+  `cgroup.subtree_control` are writable before changing anything.
+- It never enables controllers in a cgroup that contains unrelated processes.
+  If the delegated base has only the Cardinal process, Cardinal first moves
+  itself to a `cardinal-manager` child, verifies the move, enables only the
+  required controllers (`pids` always; `memory`/`cpu` only for requested
+  limits), and creates per-container leaves under `<base>/cardinal/<id>`.
+  Missing controllers, shared cgroups, failed writes or failed verification
+  abort the start.
+- Limits (`memory.max`, `cpu.max`, `pids.max`) and PID attachment are
+  verified; cleanup kills remaining processes and removes only the container
+  leaf. The manager cgroup stays for the Cardinal process lifetime.
+- R4 behavior on a real delegated Linux cgroup was not executed in the R4
+  Windows workspace; only pure planning/parsing tests ran and Linux targets
+  were cross-compiled.
+
 ## `no_new_privs`
 
 `PR_SET_NO_NEW_PRIVS` is always set in `InitContainer`. The persisted/API flag

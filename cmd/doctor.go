@@ -105,7 +105,7 @@ func checkContainerUserNamespace() diagnostic {
 		return diagnostic{
 			name:   "container user namespace",
 			status: diagnosticWarn,
-			detail: "rootless starts use a mapped user namespace (R1), but rootless storage, cgroups and networking are still pending (R3-R5)",
+			detail: "rootless starts use a mapped user namespace (R1) and delegated cgroups v2 (R4); rootless storage, networking and init mounts are still pending (R3/R5/T-17)",
 		}
 	}
 	return diagnostic{
@@ -226,10 +226,29 @@ func checkRootless() []diagnostic {
 	default:
 		checks = append(checks, diagnostic{name: "rootless user namespace", status: diagnosticFail, detail: "mapping rejected: " + detail})
 	}
+	checks = append(checks, checkRootlessCgroup())
 	for _, warning := range warnings {
 		checks = append(checks, diagnostic{name: "rootless prerequisite", status: diagnosticWarn, detail: warning})
 	}
 	return checks
+}
+
+func checkRootlessCgroup() diagnostic {
+	status, detail := container.ProbeRootlessCgroupDelegation()
+	switch status {
+	case container.RootlessCgroupAvailable:
+		return diagnostic{name: "rootless cgroup delegation", status: diagnosticOK, detail: detail}
+	case container.RootlessCgroupUnsupported:
+		return diagnostic{name: "rootless cgroup delegation", status: diagnosticFail, detail: "cgroup v2 unavailable: " + detail}
+	case container.RootlessCgroupNotDelegated:
+		return diagnostic{name: "rootless cgroup delegation", status: diagnosticFail, detail: "not delegated: " + detail}
+	case container.RootlessCgroupNoControllers:
+		return diagnostic{name: "rootless cgroup delegation", status: diagnosticFail, detail: "required controllers unavailable: " + detail}
+	case container.RootlessCgroupBlocked:
+		return diagnostic{name: "rootless cgroup delegation", status: diagnosticFail, detail: "delegated cgroup blocked: " + detail}
+	default:
+		return diagnostic{name: "rootless cgroup delegation", status: diagnosticFail, detail: detail}
+	}
 }
 
 func checkAPIConfiguration() []diagnostic {

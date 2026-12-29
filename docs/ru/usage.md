@@ -1212,18 +1212,22 @@ ufw status
 
 ### Rootless режим
 
-Rootless-режим в этом выпуске всё ещё не работает. Этап R1 реализует основу
-user namespace: запуск не от root создаёт user namespace вместе с остальными
-namespaces, записывает многострочные UID/GID-маппинги через
-`newuidmap`/`newgidmap` из `/etc/subuid` и `/etc/subgid`, переводит
-`setgroups` в `deny`, проверяет маппинги и блокирует init контейнера до
-успешной проверки. Выбор rootless-storage (R3), делегированные cgroups (R4),
+Rootless-режим в этом выпуске всё ещё не работает. Этап R1 создаёт user
+namespace вместе с остальными namespaces, записывает многострочные
+UID/GID-маппинги через `newuidmap`/`newgidmap` из `/etc/subuid` и
+`/etc/subgid`, переводит `setgroups` в `deny`, проверяет маппинги и блокирует
+init контейнера до успешной проверки. Этап R4 добавляет делегированные
+cgroups v2: запуск не от root требует делегированной cgroup, у которой
+доступны на запись каталог, `cgroup.procs` и `cgroup.subtree_control`.
+Запускайте cardinal в отдельном делегированном scope или сервисе, например
+`systemd-run --user --scope -p Delegate=yes -- cardinal ...` или в
+пользовательском systemd-юните с `Delegate=yes`. Нужные контроллеры (`pids`,
+а для лимитов также `memory`/`cpu`) должны быть доступны; без делегирования
+или контроллеров запуск завершается ошибкой. Выбор rootless-storage (R3),
 userspace-сеть (R5) и init, учитывающий user namespace, ещё не готовы, поэтому
 `cardinal run` от обычного пользователя по-прежнему завершается ошибкой.
 Используйте `sudo cardinal ...` (rootful-режим). `cardinal doctor` выполняет
-реальную проверку маппинга и различает недоступность user namespace,
-политику системы, отсутствие helpers, отсутствие subordinate ID и отклонённый
-маппинг. Архитектура — в
+реальную проверку маппинга и делегированных cgroups. Архитектура — в
 [`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).
 
 ### Сравнение с Docker

@@ -508,7 +508,7 @@ cardinal serve -H 0.0.0.0 -p 2375 --token "$CARDINAL_TOKEN" --tls-cert /etc/card
 
 ### `cardinal doctor [--strict]` и `cardinal security check [--strict]`
 
-Запустить read-only проверки хоста и runtime. Команды проверяют права каталогов, Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites, изоляцию идентификаторов контейнеров и настройки API. В rootless-режиме они выполняют реальную проверку маппинга user namespace и различают неподдерживаемое ядро, политику системы, отсутствие helpers маппинга, отсутствие subordinate ID, отклонённый и проверенный маппинг. Rootful-контейнеры не используют user namespace и без `--user` запускаются с host UID 0. Команды не устанавливают пакеты и не запускают/останавливают контейнеры. Код выхода ненулевой при ошибке; `--strict` также считает предупреждения ошибками.
+Запустить read-only проверки хоста и runtime. Команды проверяют права каталогов, Linux helpers, namespaces, cgroups, OverlayFS, rootless prerequisites, изоляцию идентификаторов контейнеров и настройки API. В rootless-режиме они выполняют реальную проверку маппинга user namespace и проверку делегированных cgroups v2; они различают неподдерживаемое ядро, политику системы, отсутствие helpers маппинга, отсутствие subordinate ID, отклонённый маппинг, отсутствие делегирования/контроллеров cgroup и проверенный маппинг. Rootful-контейнеры не используют user namespace и без `--user` запускаются с host UID 0. Команды не устанавливают пакеты и не запускают/останавливают контейнеры. Код выхода ненулевой при ошибке; `--strict` также считает предупреждения ошибками.
 
 ```bash
 cardinal doctor

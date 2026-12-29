@@ -78,6 +78,13 @@ func enableCardinalController(basePath, ctrl string) error {
 }
 
 func setupContainerCgroup(id string, pid int, memoryLimit int64, cpuCount float64) (string, error) {
+	if IsRootless() {
+		parent, err := prepareRootlessCgroup(memoryLimit, cpuCount)
+		if err != nil {
+			return "", err
+		}
+		return setupRootlessContainerCgroup(parent, id, pid, memoryLimit, cpuCount)
+	}
 	if !cgroupV2Enabled() {
 		return "", fmt.Errorf("cgroup v2 is required for fail-closed resource limits")
 	}
@@ -118,31 +125,7 @@ func setupContainerCgroup(id string, pid int, memoryLimit int64, cpuCount float6
 		return "", err
 	}
 
-	if memoryLimit > 0 {
-		value := strconv.FormatInt(memoryLimit, 10)
-		if err := writeAndVerifyCgroup(filepath.Join(cPath, "memory.max"), value); err != nil {
-			return fail(fmt.Errorf("set memory.max: %w", err))
-		}
-	}
-	if cpuCount > 0 {
-		quota := int64(cpuCount * float64(cpuPeriod))
-		if quota < 1 {
-			quota = 1
-		}
-		value := fmt.Sprintf("%d %d", quota, cpuPeriod)
-		if err := writeAndVerifyCgroup(filepath.Join(cPath, "cpu.max"), value); err != nil {
-			return fail(fmt.Errorf("set cpu.max: %w", err))
-		}
-	}
-	if err := writeAndVerifyCgroup(filepath.Join(cPath, "pids.max"), strconv.Itoa(defaultPIDsLimit)); err != nil {
-		return fail(fmt.Errorf("set pids.max: %w", err))
-	}
-
-	pidStr := strconv.Itoa(pid)
-	if err := os.WriteFile(filepath.Join(cPath, "cgroup.procs"), []byte(pidStr), 0644); err != nil {
-		return fail(fmt.Errorf("set cgroup.procs: %w", err))
-	}
-	if err := verifyCgroupContainsPID(cPath, pid); err != nil {
+	if err := configureContainerCgroupLeaf(cPath, pid, memoryLimit, cpuCount); err != nil {
 		return fail(err)
 	}
 	return cPath, nil

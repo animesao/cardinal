@@ -144,12 +144,26 @@ setup themselves need syscalls that the default profile denies.
   - CPU: `cpu.max` with a 100 ms period
   - PID and I/O controllers are enabled for accounting
   - the init PID is written to `cgroup.procs`
-- Cgroup setup is fail-closed: a missing cgroup v2, a controller that cannot
-  be enabled, a failed limit write, or a PID that does not attach aborts the
-  start (`setupContainerCgroup` / `setupContainerResources`). The rootless
-  path has no delegated-cgroup support yet, so a non-root start fails at this
-  step.
-- Cleanup kills remaining cgroup processes before removing the cgroup.
+- Rootful setup is unchanged: it uses `/sys/fs/cgroup/cardinal/<id>`.
+- Rootless setup (R4) discovers the current cgroup v2 path from
+  `/proc/self/cgroup` and requires a delegated cgroup where `cgroup.procs`,
+  `cgroup.subtree_control` and the directory are writable
+  (`internal/container/cgroup_delegation.go`). It never writes to unrelated
+  cgroups. If required controllers are not enabled in the delegated base and
+  Cardinal is its only member, Cardinal moves itself into a
+  `cardinal-manager` child before enabling controllers; if other processes
+  share the cgroup, the start fails closed with a `systemd-run --user --scope
+  -p Delegate=yes` / service `Delegate=yes` hint. Container leaves live under
+  `<delegated-base>/cardinal/<id>`; `pids` is always required, `memory`/`cpu`
+  are required only when limits are requested.
+- Cgroup setup is fail-closed: a missing cgroup v2, a missing controller, a
+  controller that cannot be enabled, a failed limit write, or a PID that does
+  not attach aborts the start (`setupContainerCgroup` /
+  `setupContainerResources`). Delegated controllers and the manager child are
+  prepared before `unshare` is spawned, so `unshare` and helper processes
+  inherit the manager cgroup and the delegated base stays empty.
+- Cleanup kills remaining cgroup processes before removing the per-container
+  cgroup leaf; the delegated base and manager cgroup are not removed.
 
 ## Networking
 
@@ -218,11 +232,26 @@ implemented the user namespace foundation:
   overlapping, duplicate, overflowing or mismatched subordinate ranges;
 - the rootless path never invokes `sudo cardinal helper-mount` as a fallback.
 
+Stage R4 (2026-12-29) added delegated cgroup v2 support for rootless starts:
+
+- the current cgroup v2 path is discovered from `/proc/self/cgroup`; the
+  delegated base must be writable and expose the required controllers;
+- `pids` is always enabled; `memory` and `cpu` are enabled when limits are
+  requested; unavailable controllers fail closed;
+- if the delegated base has only the Cardinal process, Cardinal moves itself
+  to `<base>/cardinal-manager` before enabling controllers, then creates
+  `<base>/cardinal/<id>` leaves; shared or unrelated cgroups are never
+  modified and fail closed;
+- limits and PID attachment are verified like the rootful path, and cleanup
+  removes the per-container leaf;
+- `cardinal doctor` reports delegated readiness and distinguishes missing
+  cgroup v2, missing delegation, missing controllers and a blocked cgroup.
+
+Rootful cgroup setup (`/sys/fs/cgroup/cardinal/<id>`) is unchanged.
+
 The following rootless blockers remain (`T-13`–`T-19` in
 `docs/status/known-issues.md`):
 
-- delegated cgroup v2 support is not implemented (cgroup setup still targets
-  `/sys/fs/cgroup/cardinal`, so a non-root start fails at this step);
 - rootless storage selection is not implemented (VFS copy replaces the removed
   privileged fallback and still runs without explicit consent; FUSE is not
   supervised);
@@ -230,7 +259,9 @@ The following rootless blockers remain (`T-13`–`T-19` in
   on `slirp4netns` with `CombinedOutput`; `pasta` is detected but not wired;
   port-forward failures still warn);
 - init is not user-namespace aware (`devtmpfs`, required `sysfs`, `devpts`,
-  `mount(8)` device restrictions and ownership translation remain `T-17`).
+  `mount(8)` device restrictions and ownership translation remain `T-17`);
+- R4 kernel behavior was not verified on a Linux host in the R4 Windows
+  workspace; see `docs/work/active/rootless-runtime-r4-cgroups-handoff.md`.
 
 User-defined bridge networks are rejected fail-closed and stay rejected until
 rootless networking isolation is implemented. The R1 kernel behavior has not

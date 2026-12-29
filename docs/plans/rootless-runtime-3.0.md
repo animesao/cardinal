@@ -925,6 +925,13 @@ and all existing tests passing.
 
 ### R4 — Delegated cgroups v2
 
+- **Implementation status (2026-12-29):** `Partial` — delegated base discovery,
+  controller enabling with manager-child migration, per-container leaves,
+  fail-closed validation, diagnostics, pure unit tests and Linux tests were
+  implemented on `work/rootless-runtime-r4-cgroups`; Linux delegated-kernel
+  execution was NOT RUN in the Windows workspace. Rootful setup is unchanged.
+  See `docs/work/active/rootless-runtime-r4-cgroups-handoff.md`. R3/R5/T-17
+  still block full rootless start.
 - **Files:** `internal/container/cgroup.go`, `internal/container/start.go`,
   `internal/container/types.go` (optional `cgroup_base`),
   `cmd/doctor.go`.
