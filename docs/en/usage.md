@@ -1189,8 +1189,13 @@ ufw status
 
 ### Rootless mode
 
-cardinal supports rootless execution on systems with `newuidmap`/`newgidmap`.
-Rootless containers use userspace networking (slirp4netns-style).
+Rootless mode is not functional in this release. cardinal detects a non-root
+user and has partial helpers, but the start path does not create a user
+namespace, does not write UID/GID mappings, uses root-only cgroup paths, and
+its userspace network helper is not supervised. Running `cardinal run` as a
+non-root user fails. Use `sudo cardinal ...` (rootful mode) and check
+`cardinal doctor` for current host prerequisites. The planned design is in
+[`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).
 
 ### Comparison with Docker
 

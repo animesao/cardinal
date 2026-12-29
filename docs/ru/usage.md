@@ -1212,8 +1212,13 @@ ufw status
 
 ### Rootless режим
 
-cardinal поддерживает rootless-запуск на системах с `newuidmap`/`newgidmap`.
-Rootless контейнеры используют userspace networking.
+Rootless-режим в этом выпуске не работает. cardinal определяет запуск не от
+root и содержит отдельные заготовки, но путь запуска не создаёт user
+namespace, не записывает UID/GID-маппинги, использует cgroup-пути, доступные
+только root, а userspace-помощник сети не контролируется. `cardinal run` от
+обычного пользователя завершается ошибкой. Используйте `sudo cardinal ...`
+(rootful-режим) и проверяйте `cardinal doctor`. Планируемая архитектура — в
+[`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).
 
 ### Сравнение с Docker
 

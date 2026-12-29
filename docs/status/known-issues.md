@@ -128,6 +128,38 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 - **Impact:** low; misleading for contributors.
 - **Action:** update the package comment.
 
+### D-12 — Runtime doc said cgroup failures are warnings
+
+- **Status:** Resolved (2026-12-29 R0 audit).
+- **Document:** `docs/architecture/runtime.md` said failures enabling
+  controllers or writing limits are warnings, not fatal, and that the container
+  may run without limits.
+- **Code:** `setupContainerCgroup` (`internal/container/cgroup.go`) returns an
+  error for missing cgroup v2, controller enablement, limit writes and PID
+  attach; `setupContainerResources` (`internal/container/start.go`) aborts the
+  start. `T-05` also records that device restrictions, cgroup setup and disk
+  limits fail the start.
+- **Impact:** readers could assume limits silently degrade.
+- **Action:** corrected the cgroup and rootless paragraphs in
+  `docs/architecture/runtime.md` during R0. Rootless delegation is still not
+  implemented (`T-13`).
+
+### D-13 — User guides claimed working rootless support
+
+- **Status:** Resolved (2026-12-29 R0 audit).
+- **Documents:** `docs/en/usage.md` and `docs/ru/usage.md` said cardinal
+  supports rootless execution with `newuidmap`/`newgidmap` and userspace
+  networking.
+- **Code:** no user namespace is created (`internal/container/start.go`
+  `buildUnshareCmd`), `GetRootlessUIDMappings` is unused, `newuidmap`/
+  `newgidmap` are only checked for presence, rootless cgroups target
+  `/sys/fs/cgroup/cardinal`, and the slirp4netns call blocks
+  (`internal/container/rootless.go`). Rootless mode is `Partial` and a
+  non-root `cardinal run` cannot complete.
+- **Impact:** users were told an unusable feature was supported.
+- **Action:** corrected both language mirrors in R0 and linked to the R0
+  architecture plan. Update again when R1–R8 land.
+
 ## Technical gaps and risks
 
 ### T-01 — Concurrent container-state mutations
@@ -211,11 +243,14 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 
 ### T-10 — Rootless `pasta` backend is detected but not wired
 
-- **Status:** Partial.
+- **Status:** Partial (re-confirmed in the 2026-12-29 R0 audit; see `T-15`
+  for the blocking slirp4netns defects).
 - **Evidence:** `RootlessNetworkBackend` returns `pasta`, but
   `SetupRootlessNetwork` returns an error for it and asks for `slirp4netns`.
 - **Impact:** a host with only `pasta` cannot use rootless bridge networking.
-- **Action:** wire `pasta` or remove it from the detection list.
+- **Action:** wire `pasta` in R5 or keep it diagnostics-only and never report
+  it as supported. The R0 plan recommends `slirp4netns` as the primary backend
+  with `pasta` as a later optional backend.
 
 ### T-11 — Plain HTTP is the API default
 
@@ -224,6 +259,128 @@ Last reviewed: 2026-12-17, branch `arena/6b17a562-cardinal` (baseline `763f1ebc`
 - **Impact:** a Bearer token sent over plain HTTP is visible on the network.
 - **Action:** document TLS for any non-loopback deployment; consider requiring
   TLS for external binds.
+
+### T-12 — Rootless path never creates a user namespace or ID mappings
+
+- **Status:** Partial (critical; 2026-12-29 R0 audit).
+- **Evidence:** `buildUnshareCmd` (`internal/container/start.go`) passes
+  `--fork --pid --mount --uts --ipc --kill-child [--net]` and no `--user`.
+  No `CLONE_NEWUSER`, `uid_map`, `gid_map` or `setgroups` handling exists in
+  non-vendor code. `GetRootlessUIDMappings`
+  (`internal/container/rootless.go:240`) returns a single `0:<uid>:1` mapping
+  and has no call sites. `newuidmap`/`newgidmap` and `/etc/subuid`/`subgid` are
+  only checked for presence (`rootless.go:41-88`). The only userns use is
+  `internal/builder/run_linux.go:48` (`unshare --user --map-root-user`) for
+  build steps.
+- **Impact:** an unprivileged `unshare --mount --pid` fails with EPERM; no
+  rootless container can start. Even a single-ID map would not support images
+  that run a non-root user.
+- **Action:** implement R1/R2: create the user namespace with the other
+  namespaces, write multi-range maps via `newuidmap`/`newgidmap`, gate init
+  until maps are written, and fail closed when subordinate IDs are unavailable.
+
+### T-13 — Rootless cgroup setup targets root-owned paths
+
+- **Status:** Partial (critical; 2026-12-29 R0 audit).
+- **Evidence:** `internal/container/cgroup.go` uses
+  `/sys/fs/cgroup/cardinal`, writes `/sys/fs/cgroup/cgroup.subtree_control`,
+  and requires `pids` even when no limits were requested;
+  `setupContainerResources` fails the start on any error. `cmd/doctor.go`
+  checks only that `/sys/fs/cgroup/cgroup.controllers` exists.
+- **Impact:** a regular user cannot create the cgroup; every rootless start
+  fails at the cgroup step. Delegated user slices and `Delegate=yes` services
+  are not discovered.
+- **Action:** implement R4 delegation discovery and fail-closed behavior for
+  unavailable controllers; keep the rootful path unchanged.
+
+### T-14 — Rootless storage can escalate through `sudo helper-mount` and is silent
+
+- **Status:** Partial (high risk; 2026-12-29 R0 audit).
+- **Evidence:** `DetectStorageDriver` (`internal/container/storage.go`)
+  selects `helper` whenever `sudo` exists; `MountOverlayWithFallback` then runs
+  `sudo -n cardinal helper-mount ...` (`internal/container/helper.go`).
+  `MountRootlessOverlay` and the helper path use hardcoded fallbacks; VFS
+  (`cp -a`) runs without explicit consent. `fuse-overlayfs` is launched with
+  `CombinedOutput()` and its process is not tracked. `cmd/doctor.go` reports
+  "helper mount OK: sudo available".
+- **Impact:** a rootless user can unknowingly obtain host root for the overlay
+  mount, breaking the rootless security model; VFS can consume large disk;
+  FUSE lifecycle is not supervised.
+- **Action:** implement R3: explicit driver selection and probe, remove the
+  privileged helper from rootless mode, supervise FUSE, make VFS opt-in, and
+  report the active driver.
+
+### T-15 — Rootless networking blocks, misconfigures the container and can silently drop ports
+
+- **Status:** Partial (critical; 2026-12-29 R0 audit).
+- **Evidence:** `SetupRootlessNetwork` (`internal/container/rootless.go:131`)
+  runs `slirp4netns ... CombinedOutput()`, which waits for a long-running
+  helper; it returns an IP from the rootful `10.0.2.0/24` pool and ignores the
+  slirp address/tap name, while `InitContainer` waits for `eth0` and writes
+  `8.8.8.8`/`8.8.4.4`. `RootlessPortForward` calls `rootlessctl` without a
+  rootlesskit instance, or starts `socat` on all interfaces with UDP `fork`
+  unsupported and no readiness check; `start.go` only logs port-forward
+  failures as warnings and records socat PIDs without process identity.
+- **Impact:** rootless bridge start hangs; DNS and port forwarding are not
+  reliable; requested ports can silently not work.
+- **Action:** implement R5: supervised slirp4netns with API socket, correct
+  DNS/interface configuration, verified hostfwd (TCP/UDP, loopback default),
+  fail the start when a requested port cannot be published, and track helper
+  identities.
+
+### T-16 — Rootless preflight and `doctor` validate presence, not behavior
+
+- **Status:** Partial (2026-12-29 R0 audit).
+- **Evidence:** `CheckRootlessPrereqs` (`internal/container/rootless.go:23`)
+  only checks binaries and text lines in `/etc/subuid`/`subgid`;
+  `cmd/doctor.go:201` maps missing `newuidmap`/`newgidmap` to FAIL and other
+  gaps to WARN, and reports OK when binaries and a text entry exist. There is
+  no `UNSUPPORTED` diagnostic state and no actual mapping, cgroup write,
+  overlay or network probe.
+- **Impact:** `cardinal doctor` can report rootless ready on a host where
+  `cardinal run` fails.
+- **Action:** implement R8 diagnostics: distinguish OK/WARN/FAIL/UNSUPPORTED,
+  validate mapping and capability probes, and never advertise readiness
+  without runtime validation.
+
+### T-17 — Namespace init is not user-namespace aware
+
+- **Status:** Planned (2026-12-29 R0 audit).
+- **Evidence:** `InitContainer` (`internal/container/init.go`) mounts
+  `devtmpfs` (not mountable in a non-initial userns), requires `sysfs`,
+  mounts `devpts` without `newinstance`, calls `PruneDevtmpfs` on `/dev`,
+  uses `mount(8)` for device restrictions (`internal/container/dev_restrictions.go`),
+  and chowns named volumes to container IDs. `buildUnshareCmd` in `start.go`
+  `buildUnshareCmd` also has no user namespace.
+- **Impact:** after R1, current init steps would fail or behave wrongly inside
+  an unprivileged userns; a naive fix could weaken device/proc protections.
+- **Action:** implement the R1 init sequence in the R0 plan: minimal `/dev` on
+  tmpfs plus safe bind mounts, `devpts` newinstance, direct syscalls for
+  device restrictions, and fail-closed `/sys`/`/proc/sys` handling. Verify
+  kernel support before enabling.
+
+### T-18 — No rootless tests or CI exist
+
+- **Status:** Partial (2026-12-29 R0 audit).
+- **Evidence:** no test matches `Rootless`; `TestContainerLifecycleE2E`
+  (`internal/container/lifecycle_e2e_test.go`) skips unless euid is 0;
+  `.github/workflows/e2e.yml` runs every smoke step with `sudo -E` as root.
+  `storage_test.go` tests only helpers.
+- **Impact:** rootless behavior is entirely unverified; regressions are
+  invisible.
+- **Action:** implement the R0 plan test matrix and a non-root Linux CI job
+  (R8). A skipped test must not be reported as a pass.
+
+### T-19 — `cardinal info` and architecture doc overstate rootless status
+
+- **Status:** Partial (2026-12-29 R0 audit).
+- **Evidence:** `cmd/info.go:57` prints `Rootless: yes ✓` for any non-root
+  euid. `docs/architecture/runtime.md` said user namespaces are used by the
+  rootless path (corrected during R0; see `D-13`). `README.md` does not claim
+  rootless support.
+- **Impact:** users and agents overestimate readiness.
+- **Action:** in R1–R8 make `info`/`doctor` report actual capability and
+  selected backend/driver; keep the corrected wording until features land.
 
 ## Static audit warnings (last observed locally)
 

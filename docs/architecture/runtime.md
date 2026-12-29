@@ -122,7 +122,8 @@ setup themselves need syscalls that the default profile denies.
 ## Namespaces and cgroups
 
 - Namespaces: PID, mount, UTS, IPC, and (unless `--network host`) network.
-  User namespaces are used by the rootless path, not by the default root path.
+  No user namespace is created by the runtime today, including the rootless
+  path (verified in the 2026-12-29 R0 audit; `buildUnshareCmd` has no `--user`).
 - Namespace inode numbers are recorded in container JSON for later `exec`,
   `attach`, and validation.
 - cgroups use v2 when `/sys/fs/cgroup/cgroup.controllers` exists:
@@ -130,9 +131,11 @@ setup themselves need syscalls that the default profile denies.
   - CPU: `cpu.max` with a 100 ms period
   - PID and I/O controllers are enabled for accounting
   - the init PID is written to `cgroup.procs`
-- Failures in enabling controllers or writing limits are warnings, not fatal;
-  the container may run without limits on hosts that do not delegate cgroups
-  (common on LXC/OpenVZ VPS hosts).
+- Cgroup setup is fail-closed: a missing cgroup v2, a controller that cannot
+  be enabled, a failed limit write, or a PID that does not attach aborts the
+  start (`setupContainerCgroup` / `setupContainerResources`). The rootless
+  path has no delegated-cgroup support yet, so a non-root start fails at this
+  step.
 - Cleanup kills remaining cgroup processes before removing the cgroup.
 
 ## Networking
@@ -186,14 +189,23 @@ lookups. Normal container `/etc/resolv.conf` generation is handled in
 
 ## Rootless mode
 
-`internal/container/rootless.go` detects non-root execution and checks:
+Rootless mode is `Partial` and **not functional** today (Stage R0 audit,
+2026-12-29; see `docs/plans/rootless-runtime-3.0.md` and `T-12`–`T-19` in
+`docs/status/known-issues.md`). `internal/container/rootless.go` detects
+non-root execution and checks for helpers, but the start path does not:
 
-- `fuse-overlayfs` for rootless overlay (`MountRootlessOverlay`);
-- `newuidmap`/`newgidmap` and `/etc/subuid`/`/etc/subgid` mappings;
-- `slirp4netns` (wired) or `pasta` (detected; exec wiring is a follow-up).
+- create a user namespace or write UID/GID maps (`buildUnshareCmd` has no
+  `--user`; `GetRootlessUIDMappings` is unused; `newuidmap`/`newgidmap` are
+  only checked for presence);
+- use a delegated cgroup v2 subtree (it targets `/sys/fs/cgroup/cardinal`);
+- run a supervised userspace network helper (`SetupRootlessNetwork` blocks on
+  `slirp4netns` with `CombinedOutput`; `pasta` is detected but not wired);
+- choose rootless storage without a privileged fallback (`sudo helper-mount`
+  can acquire host root; VFS copy is a silent fallback).
 
-Rootless mode is `Partial`: host/none networking works, bridge networking needs
-a userspace backend, and user-defined bridge networks are rejected.
+A non-root `cardinal run` fails at `unshare` (EPERM), then at cgroup setup.
+User-defined bridge networks are rejected fail-closed and stay rejected until
+rootless networking isolation is implemented.
 
 ## Compose and config
 
