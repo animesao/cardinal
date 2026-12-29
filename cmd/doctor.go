@@ -105,7 +105,7 @@ func checkContainerUserNamespace() diagnostic {
 		return diagnostic{
 			name:   "container user namespace",
 			status: diagnosticWarn,
-			detail: "rootless starts use a mapped user namespace (R1) and delegated cgroups v2 (R4); rootless storage, networking and init mounts are still pending (R3/R5/T-17)",
+			detail: "rootless starts use a mapped user namespace (R1), delegated cgroups v2 (R4), and user-namespace-aware init mounts (T-17); rootless ownership, storage and networking are still pending (R2/R3/R5)",
 		}
 	}
 	return diagnostic{

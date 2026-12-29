@@ -1199,9 +1199,12 @@ requires a delegated cgroup whose directory, `cgroup.procs` and
 scope or service, for example `systemd-run --user --scope -p Delegate=yes --
 cardinal ...` or a user systemd unit with `Delegate=yes`. Required controllers
 (`pids`, plus `memory`/`cpu` for requested limits) must be available; missing
-delegation or controllers fail closed. Rootless storage selection (R3),
-userspace networking (R5), and user-namespace-aware init mounts remain missing,
-so `cardinal run` as a normal user still fails. Use `sudo cardinal ...`
+delegation or controllers fail closed. Rootless init mounts (T-17) now use a
+minimal tmpfs `/dev` with host pseudo-device bind mounts, a new `devpts`
+instance, required `sysfs`, and direct-syscall device restrictions; Linux
+kernel verification is still pending. Rootless ownership translation (R2),
+storage selection (R3), and userspace networking (R5) remain missing, so
+`cardinal run` as a normal user still fails. Use `sudo cardinal ...`
 (rootful mode). `cardinal doctor` runs a real mapping probe and a delegated
 cgroup probe. The design is in
 [`docs/plans/rootless-runtime-3.0.md`](../plans/rootless-runtime-3.0.md).

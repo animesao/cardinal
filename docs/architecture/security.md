@@ -74,7 +74,7 @@ not a substitute for rootless mode.
 ## Rootless user namespace mapping (R1)
 
 **Partial:** implemented in the rootless start path, but rootless execution is
-still blocked by storage, cgroup, networking and init prerequisites (see
+still blocked by ownership, storage and networking prerequisites (see
 [`runtime.md`](runtime.md) and `T-13`–`T-17`). The rootful path still creates no
 user namespace.
 
@@ -112,8 +112,8 @@ verified on a Linux kernel in this workspace.
 ## Rootless delegated cgroups (R4)
 
 **Partial:** implemented for the rootless start path; rootless execution is
-still blocked by storage, networking and init prerequisites (`T-14`, `T-15`,
-`T-17`). Rootful cgroup setup is unchanged.
+still blocked by ownership, storage and networking prerequisites (`T-14`,
+`T-15`). Rootful cgroup setup is unchanged.
 
 - Cardinal reads `/proc/self/cgroup`, requires the cgroup v2 unified entry and
   checks that the delegated base directory, `cgroup.procs` and
@@ -200,12 +200,19 @@ mountable by any container the operator can start.
 
 1. hostname, chdir to the merged rootfs, exec-helper preparation;
 2. `pivot_root`, unmount and delete `.old_root`;
-3. mount `proc`, `devtmpfs`, `sysfs`, `devpts`;
-4. `PruneDevtmpfs` to a pseudo-device allowlist;
+3. rootful: mount `proc`, `devtmpfs`, `sysfs`, `devpts`; rootless: prepare a
+   minimal `/dev` tmpfs with bind-mounted host pseudo-devices before
+   `pivot_root`, never mount `devtmpfs`, then mount `proc`, required `sysfs`
+   (fail closed) and a `devpts` new instance (`newinstance,ptmxmode=0666,mode=0620`);
+4. rootful: `PruneDevtmpfs` to a pseudo-device allowlist; rootless `/dev`
+   contains only the bind-mounted pseudo-devices and standard symlinks;
 5. reject sysctls outside the `net.*` namespace-scoped allowlist;
-6. remount `/proc/sys` and `/sys` read-only (a failure aborts container start);
-7. `ApplyDeviceRestrictions` (`/dev/shm` 64 MiB `noexec,nosuid,nodev`,
-   `/dev/mqueue` `noexec,nosuid,nodev`);
+6. remount `/proc/sys` and `/sys` read-only fail-closed (a failure aborts
+   container start in both modes);
+7. rootful: `ApplyDeviceRestrictions` through `mount(8)` (`/dev/shm` 64 MiB
+   `noexec,nosuid,nodev`, `/dev/mqueue` `noexec,nosuid,nodev`); rootless:
+   `ApplyRootlessDeviceRestrictions` uses direct syscalls for `/dev/shm` and
+   `/dev/mqueue` (`noexec,nosuid,nodev`; `/dev/shm` hardening failure aborts);
 8. apply capabilities, switch user, set `no_new_privs`;
 9. optional read-only rootfs, ulimits, environment injection;
 10. apply seccomp, then `execve`.

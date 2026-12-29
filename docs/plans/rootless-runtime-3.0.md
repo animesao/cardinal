@@ -930,8 +930,9 @@ and all existing tests passing.
   fail-closed validation, diagnostics, pure unit tests and Linux tests were
   implemented on `work/rootless-runtime-r4-cgroups`; Linux delegated-kernel
   execution was NOT RUN in the Windows workspace. Rootful setup is unchanged.
-  See `docs/work/active/rootless-runtime-r4-cgroups-handoff.md`. R3/R5/T-17
-  still block full rootless start.
+  See `docs/work/active/rootless-runtime-r4-cgroups-handoff.md`. R2/R3/R5
+  still block full rootless start; T-17 mount handling is implemented
+  separately (partial).
 - **Files:** `internal/container/cgroup.go`, `internal/container/start.go`,
   `internal/container/types.go` (optional `cgroup_base`),
   `cmd/doctor.go`.
@@ -991,6 +992,14 @@ and all existing tests passing.
 
 ### R7 — Security Verification
 
+- **Implementation status (2026-12-29):** `Partial` — T-17 rootless init mounts
+  (`devtmpfs`→minimal tmpfs `/dev` with host device binds, `devpts`
+  newinstance, required `sysfs`, fail-closed `/proc/sys`/`/sys`, direct
+  syscalls for `/dev/shm`/`/dev/mqueue`) implemented on
+  `work/rootless-runtime-t17-init-mounts`; rootful mount sequence unchanged;
+  Linux kernel execution NOT RUN on the Windows host. Remaining: R2 ownership,
+  R3/R5/R6 and full R7 verification matrix. See
+  `docs/work/active/rootless-runtime-t17-init-mounts-handoff.md`.
 - **Files:** `internal/container/init.go`, `internal/container/dev_restrictions.go`,
   `internal/container/seccomp.go`, `internal/container/hostpath.go`,
   `internal/container/security_policy.go`, `internal/container/rootless.go`,

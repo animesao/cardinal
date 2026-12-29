@@ -19,6 +19,7 @@ This package is Linux-only. Every runtime file carries `//go:build linux`.
 | `types.go` | `Container` model, persisted JSON, `Save`/`Load`, validation helpers, `CreateOpts` |
 | `start.go` | Start policy, filesystem setup, `unshare` launch, networking handshake, console/cleanup |
 | `init.go` | In-namespace PID 1: mounts, `pivot_root`, capabilities, user, `no_new_privs`, readonly rootfs, seccomp, `execve` |
+| `rootless_init_mounts.go` | Rootless init mounts: minimal `/dev` tmpfs with host pseudo-device binds, `proc`/`sysfs`/`devpts`; `internal/initmount` holds the plan |
 | `security_policy.go` | Dangerous-capability blocklist and explicit `--allow-*` policy shared by CLI and API |
 | `seccomp.go` | cBPF compiler, default deny-list, `ApplyDefaultSeccompProfile` |
 | `seccomp_arch_*.go` | Per-architecture syscall numbers; do not invent numbers, use `x/sys/unix` |

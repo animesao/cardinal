@@ -331,6 +331,7 @@ func InitContainer(id, merged string) error {
 	if err := waitForUserNamespaceSetup(); err != nil {
 		return err
 	}
+	rootlessInit := initInUserNamespace()
 
 	c, err := Load(id)
 	if err != nil {
@@ -359,6 +360,11 @@ func InitContainer(id, merged string) error {
 	if err := bindExecHelper(merged); err != nil {
 		return fmt.Errorf("provision exec helper: %w", err)
 	}
+	if rootlessInit {
+		if err := prepareRootlessDev(merged); err != nil {
+			return fmt.Errorf("prepare rootless /dev: %w", err)
+		}
+	}
 
 	putOld := filepath.Join(merged, ".old_root")
 	if err := os.MkdirAll(putOld, 0700); err != nil {
@@ -383,28 +389,37 @@ func InitContainer(id, merged string) error {
 	os.MkdirAll("/dev/pts", 0755)
 	os.MkdirAll("/tmp", os.ModeSticky|0777)
 
-	for _, mount := range []struct {
-		what, target, fstype string
-		required             bool
-	}{
-		{"proc", "/proc", "proc", true},
-		{"devtmpfs", "/dev", "devtmpfs", false},
-		{"sysfs", "/sys", "sysfs", true},
-		{"devpts", "/dev/pts", "devpts", false},
-	} {
-		if err := syscall.Mount(mount.what, mount.target, mount.fstype, 0, ""); err != nil {
-			if mount.required {
-				return fmt.Errorf("mount %s: %w", mount.target, err)
-			}
-			log.Warn("mount %s: %v", mount.target, err)
+	if rootlessInit {
+		// User-namespace init: /dev was already set up as a minimal tmpfs
+		// with bind-mounted host pseudo-devices before pivot_root. Mount
+		// proc, sysfs and a new devpts instance with direct syscalls.
+		if err := mountRootlessInitFilesystems(); err != nil {
+			return err
 		}
-	}
+	} else {
+		for _, mount := range []struct {
+			what, target, fstype string
+			required             bool
+		}{
+			{"proc", "/proc", "proc", true},
+			{"devtmpfs", "/dev", "devtmpfs", false},
+			{"sysfs", "/sys", "sysfs", true},
+			{"devpts", "/dev/pts", "devpts", false},
+		} {
+			if err := syscall.Mount(mount.what, mount.target, mount.fstype, 0, ""); err != nil {
+				if mount.required {
+					return fmt.Errorf("mount %s: %w", mount.target, err)
+				}
+				log.Warn("mount %s: %v", mount.target, err)
+			}
+		}
 
-	// Minimal /dev: the fresh devtmpfs above carries the full host device
-	// set (disks, kvm, ...). Prune it to pseudo-devices before dropping
-	// privileges — uid 0 in the container is uid 0 on the host.
-	if err := PruneDevtmpfs("/dev"); err != nil {
-		return fmt.Errorf("prune /dev: %w", err)
+		// Minimal /dev: the fresh devtmpfs above carries the full host device
+		// set (disks, kvm, ...). Prune it to pseudo-devices before dropping
+		// privileges — uid 0 in the container is uid 0 on the host.
+		if err := PruneDevtmpfs("/dev"); err != nil {
+			return fmt.Errorf("prune /dev: %w", err)
+		}
 	}
 
 	// Never write arbitrary host-visible kernel settings from a container
@@ -432,6 +447,9 @@ func InitContainer(id, merged string) error {
 		{"/sys", "/sys", syscall.MS_BIND | syscall.MS_RDONLY | syscall.MS_REMOUNT},
 	} {
 		if err := syscall.Mount(remount.source, remount.target, "", remount.flags, ""); err != nil {
+			if rootlessInit {
+				return fmt.Errorf("remount %s read-only in rootless user namespace: %w", remount.target, err)
+			}
 			return fmt.Errorf("remount %s read-only: %w", remount.target, err)
 		}
 	}
@@ -601,7 +619,11 @@ func InitContainer(id, merged string) error {
 	// Apply device restrictions while the init process still has the mount
 	// capability. Applying these after capability dropping only produced noisy
 	// exit status 32 warnings and left the best-effort restrictions unapplied.
-	if err := ApplyDeviceRestrictions("/"); err != nil {
+	if rootlessInit {
+		if err := ApplyRootlessDeviceRestrictions("/"); err != nil {
+			return fmt.Errorf("apply device restrictions: %w", err)
+		}
+	} else if err := ApplyDeviceRestrictions("/"); err != nil {
 		return fmt.Errorf("apply device restrictions: %w", err)
 	}
 

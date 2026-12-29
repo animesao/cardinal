@@ -150,6 +150,61 @@ func ApplyDeviceRestrictions(merged string) error {
 	return nil
 }
 
+// restrictDevShmDirect mounts /dev/shm with direct syscalls for a container
+// init inside a user namespace. mount(8) from the container rootfs is not
+// used because it may be absent and is not user-namespace aware.
+func restrictDevShmDirect(merged string) error {
+	devShm := merged + "/dev/shm"
+	if err := os.MkdirAll(devShm, 01777); err != nil {
+		return fmt.Errorf("create /dev/shm: %w", err)
+	}
+	flags := uintptr(syscall.MS_NOSUID | syscall.MS_NOEXEC | syscall.MS_NODEV)
+	if err := syscall.Mount("tmpfs", devShm, "tmpfs", flags, "size=64M,mode=1777"); err == nil {
+		return nil
+	}
+	if err := syscall.Mount("tmpfs", devShm, "tmpfs", 0, "size=64M,mode=1777"); err != nil {
+		return fmt.Errorf("mount /dev/shm: %w", err)
+	}
+	if err := syscall.Mount("", devShm, "", syscall.MS_REMOUNT|flags, ""); err != nil {
+		return fmt.Errorf("harden /dev/shm (noexec,nosuid,nodev): %w", err)
+	}
+	return nil
+}
+
+// restrictDevMqueueDirect mounts /dev/mqueue with direct syscalls for a
+// container init inside a user namespace. The mount is mandatory; the extra
+// hardening flags are best effort and a failure is logged.
+func restrictDevMqueueDirect(merged string) error {
+	devMqueue := merged + "/dev/mqueue"
+	if err := os.MkdirAll(devMqueue, 01777); err != nil {
+		return fmt.Errorf("create /dev/mqueue: %w", err)
+	}
+	flags := uintptr(syscall.MS_NOSUID | syscall.MS_NOEXEC | syscall.MS_NODEV)
+	if err := syscall.Mount("mqueue", devMqueue, "mqueue", flags, "mode=1777"); err == nil {
+		return nil
+	}
+	if err := syscall.Mount("mqueue", devMqueue, "mqueue", 0, "mode=1777"); err != nil {
+		return fmt.Errorf("mount /dev/mqueue: %w", err)
+	}
+	if err := syscall.Mount("", devMqueue, "", syscall.MS_REMOUNT|flags, ""); err != nil {
+		log.Warn("/dev/mqueue mounted without noexec,nosuid,nodev: %v", err)
+	}
+	return nil
+}
+
+// ApplyRootlessDeviceRestrictions applies /dev/shm and /dev/mqueue restrictions
+// with direct syscalls inside a user namespace. /proc/sys and /sys read-only
+// remounts are already enforced fail-closed earlier in InitContainer.
+func ApplyRootlessDeviceRestrictions(merged string) error {
+	if err := restrictDevShmDirect(merged); err != nil {
+		return fmt.Errorf("restrict /dev/shm: %w", err)
+	}
+	if err := restrictDevMqueueDirect(merged); err != nil {
+		return fmt.Errorf("restrict /dev/mqueue: %w", err)
+	}
+	return nil
+}
+
 // allowedDevNodes is the default-allow device list for container /dev,
 // Docker parity (only pseudo-devices; host disks, kvm, fuse stay out).
 // Anything else must be created explicitly by the workload itself, which

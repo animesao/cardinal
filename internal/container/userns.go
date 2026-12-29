@@ -282,6 +282,14 @@ func waitForUserNamespaceSetup() error {
 	return verifyMappedRootIdentity()
 }
 
+// initInUserNamespace reports whether InitContainer was launched with the
+// rootless user namespace handshake. Inside the namespace euid is 0, so
+// IsRootless cannot be used there.
+func initInUserNamespace() bool {
+	return strings.TrimSpace(os.Getenv(usernsReadyEnv)) != "" ||
+		strings.TrimSpace(os.Getenv(usernsGoEnv)) != ""
+}
+
 // verifyMappedRootIdentity confirms from inside the namespace that container
 // ID 0 maps to the expected unprivileged host ID and that setgroups is denied.
 func verifyMappedRootIdentity() error {

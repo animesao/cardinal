@@ -350,19 +350,21 @@ Last reviewed: 2026-12-29 (R1 update on `work/rootless-runtime-r1-userns`; basel
 
 ### T-17 — Namespace init is not user-namespace aware
 
-- **Status:** Planned (2026-12-29 R0 audit; R1 added only the mapping gate, not the mount rewrite).
-- **Evidence:** `InitContainer` (`internal/container/init.go`) mounts
-  `devtmpfs` (not mountable in a non-initial userns), requires `sysfs`,
-  mounts `devpts` without `newinstance`, calls `PruneDevtmpfs` on `/dev`,
-  uses `mount(8)` for device restrictions (`internal/container/dev_restrictions.go`),
-  and chowns named volumes to container IDs. `buildUnshareCmd` in `start.go`
-  `buildUnshareCmd` also has no user namespace.
-- **Impact:** after R1, current init steps would fail or behave wrongly inside
-  an unprivileged userns; a naive fix could weaken device/proc protections.
-- **Action:** implement the R1 init sequence in the R0 plan: minimal `/dev` on
-  tmpfs plus safe bind mounts, `devpts` newinstance, direct syscalls for
-  device restrictions, and fail-closed `/sys`/`/proc/sys` handling. Verify
-  kernel support before enabling.
+- **Status:** Partial (mount handling implemented 2026-12-29 on `work/rootless-runtime-t17-init-mounts`; Linux kernel behavior NOT RUN on the Windows host; named-volume ownership translation remains R2).
+- **T-17 update (2026-12-29):** rootless `InitContainer` now prepares a minimal `/dev` tmpfs before `pivot_root` with bind mounts of host `null`/`zero`/`full`/`random`/`urandom`/`tty` and standard symlinks, and never mounts or prunes `devtmpfs`. It mounts `proc`, required `sysfs` (explicit fail-closed error) and a new `devpts` instance (`newinstance,ptmxmode=0666,mode=0620`). `/proc/sys` and `/sys` read-only remounts remain fail-closed. Rootless `/dev/shm` and `/dev/mqueue` use direct syscalls (`ApplyRootlessDeviceRestrictions`), not `mount(8)`. Rootful init keeps the old mount sequence. The mount plan lives in `internal/initmount` with unit tests; Linux tests cover handshake detection and `/dev` target validation (compiled, NOT RUN on Windows). Rootless start is still blocked by R2 ownership, R3 storage and R5 networking.
+- **Evidence:** `InitContainer` (`internal/container/init.go`) previously mounted
+  `devtmpfs` (not mountable in a non-initial userns), required `sysfs`,
+  mounted `devpts` without `newinstance`, called `PruneDevtmpfs` on `/dev`,
+  used `mount(8)` for device restrictions (`internal/container/dev_restrictions.go`),
+  and chowned named volumes to container IDs. `buildUnshareCmd` in `start.go`
+  earlier had no user namespace; R1 added it and R4 added delegated cgroups.
+- **Impact:** after R1/R4, old init steps would fail or behave wrongly inside
+  an unprivileged userns; the rootless mount path now fails closed instead of
+  silently skipping protections. Named-volume ownership still needs R2.
+- **Remaining action:** verify the rootless init mounts on a Linux kernel
+  (host device bind mounts, `sysfs`, `devpts`, `/proc/sys` and `/sys`
+  read-only remounts, `/dev/shm` and `/dev/mqueue`) and implement R2 ownership
+  translation.
 
 ### T-18 — No rootless tests or CI exist
 

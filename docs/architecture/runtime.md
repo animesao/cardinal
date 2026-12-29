@@ -108,17 +108,26 @@ The authoritative path is `internal/container/start.go`
    host ID 0, and `/proc/self/setgroups` is `deny`. Then load container state
    and wait for the network handshake.
 2. Read the image config if present.
-3. Set the hostname, `chdir` into the merged root, provision the exec helper,
-   and `pivot_root` into the merged tree.
-4. Mount `proc`, `devtmpfs`, `sysfs`, and `devpts`; create `/dev`, `/sys`,
-   `/dev/pts`, and `/tmp` with expected modes.
-5. Prune `devtmpfs` to pseudo-devices so a container does not inherit host
-   disks, KVM, or other device nodes.
+3. Set the hostname, `chdir` into the merged root, provision the exec helper.
+   In rootless mode, prepare the minimal `/dev` before `pivot_root` while host
+   `/dev` is still visible: a small tmpfs plus bind mounts of host
+   `/dev/{null,zero,full,random,urandom,tty}` and standard symlinks. Then
+   `pivot_root` into the merged tree.
+4. Mount filesystems. Rootful: `proc`, `devtmpfs`, `sysfs`, and `devpts`;
+   create `/dev`, `/sys`, `/dev/pts`, and `/tmp` with expected modes. Rootless:
+   `proc`, required `sysfs` (explicit error if the kernel or network namespace
+   ownership does not allow it), and a required `devpts` new instance
+   (`newinstance,ptmxmode=0666,mode=0620`); `devtmpfs` is never mounted.
+5. Prune `devtmpfs` to pseudo-devices in rootful mode so a container does not
+   inherit host disks, KVM, or other device nodes. Rootless `/dev` is already
+   minimal and is not pruned.
 6. Apply only allowlisted namespaced sysctls (`allowedContainerSysctl`).
-7. Remount `/proc/sys` and `/sys` read-only.
-8. Apply device restrictions (best effort, logged on failure):
-   `/dev/shm` tmpfs (`size=64M,noexec,nosuid,nodev` when supported),
-   `/dev/mqueue` (`noexec,nosuid,nodev`), read-only `/proc/sys` and `/sys`.
+7. Remount `/proc/sys` and `/sys` read-only fail-closed in both modes.
+8. Rootful: apply device restrictions through `mount(8)` (`/dev/shm` tmpfs
+   `size=64M,noexec,nosuid,nodev`, `/dev/mqueue` `noexec,nosuid,nodev`,
+   best-effort read-only `/proc/sys` and `/sys`). Rootless: apply `/dev/shm`
+   and `/dev/mqueue` with direct syscalls; both mounts are mandatory and a
+   hardening remount failure on `/dev/shm` aborts the start.
 9. Apply the capability set and bounding-set drops.
 10. Switch UID/GID when `--user` is set.
 11. Set `no_new_privs` unconditionally.
@@ -253,19 +262,36 @@ Stage R4 (2026-12-29) added delegated cgroup v2 support for rootless starts:
 
 Rootful cgroup setup (`/sys/fs/cgroup/cardinal/<id>`) is unchanged.
 
+T-17 rootless init mount handling (2026-12-29, partial):
+
+- `InitContainer` detects the rootless handshake and sets up a minimal `/dev`
+  tmpfs before `pivot_root`, with bind mounts of host pseudo-devices and
+  standard symlinks; it never mounts or prunes `devtmpfs` in rootless mode;
+- `devpts` is mounted as a new instance in rootless mode; `sysfs` remains
+  required and fails closed with an explicit message;
+- `/proc/sys` and `/sys` read-only remounts are fail-closed in both modes;
+- rootless `/dev/shm` and `/dev/mqueue` restrictions use direct syscalls, not
+  `mount(8)`; rootful init keeps its existing mount sequence;
+- the mount plan is platform-neutral in `internal/initmount` with unit tests,
+  and Linux tests cover rootless init detection and `/dev` target validation.
+  Kernel execution was NOT RUN on the Windows host; named-volume ownership
+  translation remains R2, and rootless start is still blocked by R2/R3/R5.
+
 The following rootless blockers remain (`T-13`–`T-19` in
 `docs/status/known-issues.md`):
 
+- rootless ownership translation is not implemented (R2; named-volume chown
+  and host-tool ownership translation remain open);
 - rootless storage selection is not implemented (VFS copy replaces the removed
   privileged fallback and still runs without explicit consent; FUSE is not
   supervised);
 - rootless networking is not implemented (`SetupRootlessNetwork` still blocks
   on `slirp4netns` with `CombinedOutput`; `pasta` is detected but not wired;
   port-forward failures still warn);
-- init is not user-namespace aware (`devtmpfs`, required `sysfs`, `devpts`,
-  `mount(8)` device restrictions and ownership translation remain `T-17`);
 - R4 kernel behavior was not verified on a Linux host in the R4 Windows
   workspace; see `docs/work/active/rootless-runtime-r4-cgroups-handoff.md`.
+- T-17 kernel behavior was not verified on a Linux host in the T-17 Windows
+  workspace; see `docs/work/active/rootless-runtime-t17-init-mounts-handoff.md`.
 
 User-defined bridge networks are rejected fail-closed and stay rejected until
 rootless networking isolation is implemented. The R1 kernel behavior has not
