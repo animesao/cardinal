@@ -34,6 +34,22 @@ R0 (`T-13`) showed that rootless starts target root-owned cgroup paths and fail
 after the mapping gate. R4 implements delegated cgroup v2 setup on the caller's
 own cgroup only, preserving fail-closed behavior and rootful layout.
 
+## Review fixes (2026-12-29, after first R4 commit)
+
+- `internal/cgroupv2/cgroup.go`: `PlanControllerEnable` now rejects a delegated
+  cgroup that contains other processes even when requested controllers are
+  already enabled; duplicate self entries are treated as only Cardinal.
+- `internal/container/start.go`: rootless init stays blocked on the user
+  namespace gate until the container cgroup leaf is configured and verified.
+  `setupContainerCgroupResources` runs before `releaseUserns`;
+  `setupContainerNetworkResources` still runs after the network handshake.
+  `setupContainerResources` keeps the original rootful call order.
+- `internal/container/cgroup.go` / `cgroup_delegation.go`:
+  `configureContainerCgroupLeaf` moved back to `cgroup.go` beside rootful
+  setup; the delegation file contains only delegation logic.
+- Tests added: shared cgroup with enabled controllers, no-limits leaf
+  behavior, leaf-only cleanup, duplicate-self planning.
+
 ## Delegation design (implemented)
 
 1. Read `/proc/self/cgroup`, require the unified `0::/path` entry; reject hosts
@@ -46,11 +62,12 @@ own cgroup only, preserving fail-closed behavior and rootful layout.
 3. Required controllers: `pids` always (default `pids.max` 512); `memory` when
    `MemoryLimit > 0`; `cpu` when `CPUCount > 0`. Controllers must be present in
    base `cgroup.controllers`.
-4. Plan: if controllers are already in base `cgroup.subtree_control`, keep the
-   base as is. If enabling is needed, the base must contain no processes other
-   than Cardinal; otherwise abort without mutation. If it contains only
-   Cardinal, move Cardinal to `<base>/cardinal-manager` and verify the move
-   before enabling controllers in `<base>/cgroup.subtree_control`.
+4. Plan: if any process other than Cardinal is in the base, abort without
+   mutation even when controllers are already enabled. If controllers are
+   already in base `cgroup.subtree_control`, keep the base as is. Otherwise
+   the base must contain only Cardinal (or be empty); if it contains Cardinal,
+   move Cardinal to `<base>/cardinal-manager` and verify the move before
+   enabling controllers in `<base>/cgroup.subtree_control`.
 5. Create `<base>/cardinal`, require required controllers in its
    `cgroup.controllers`, enable them in its `cgroup.subtree_control`, then
    create `<base>/cardinal/<id>` leaves. Leaf setup reuses fail-closed limit
@@ -59,7 +76,9 @@ own cgroup only, preserving fail-closed behavior and rootful layout.
 6. `prepareRootlessCgroup` runs in `startInternal` before filesystem helpers or
    `unshare` are spawned, so helpers inherit the manager cgroup and do not
    block controller enabling. Prepared base/parent paths are cached per process
-   because moving self changes `/proc/self/cgroup`.
+   because moving self changes `/proc/self/cgroup`. The container leaf is
+   configured after user namespace mapping but before init is released from
+   the user namespace gate, so init cannot fork outside the container cgroup.
 7. `ProbeRootlessCgroupDelegation` is read-only and reports `not-rootless`,
    `available`, `unsupported`, `not-delegated`, `no-controllers` or `blocked`;
    `doctor` maps non-available to FAIL and `CheckRootlessPrereqs` includes the
@@ -81,6 +100,10 @@ own cgroup only, preserving fail-closed behavior and rootful layout.
 | `sh scripts/sync-docs-version.sh --check` | `Documentation version markers are synchronized to 2.5.1`, exit 0 |
 | `python3 scripts/check-docs-links.py` | `checked 281 local links, all targets resolve`, exit 0 |
 | `sh scripts/audit.sh` | `WARN: 2, FAIL: 0`, exit 0 (pre-existing warnings: placeholder password in `docs/compose`, stale `coverage.out`) |
+| Review re-run (2026-12-29): `gofmt -l <changed Go files>` | no output, exit 0 |
+| Review re-run: `go test ./internal/cgroupv2 ./internal/network/... -count=1` | `ok cardinal/internal/cgroupv2 0.670s`, `ok cardinal/internal/network 0.883s`, exit 0 |
+| Review re-run: `GOOS=linux GOARCH=amd64 go build ./...` / `go vet ./...` / `go test -c ./internal/container` | all exit 0; test binary compiled, NOT RUN |
+| Review re-run: `sync-docs-version.sh --check` / `check-docs-links.py` / `audit.sh` | markers synchronized; 281 links resolve; `WARN: 2, FAIL: 0`, exit 0 |
 
 ## Verification not run
 

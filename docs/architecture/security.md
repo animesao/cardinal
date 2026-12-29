@@ -118,13 +118,15 @@ still blocked by storage, networking and init prerequisites (`T-14`, `T-15`,
 - Cardinal reads `/proc/self/cgroup`, requires the cgroup v2 unified entry and
   checks that the delegated base directory, `cgroup.procs` and
   `cgroup.subtree_control` are writable before changing anything.
-- It never enables controllers in a cgroup that contains unrelated processes.
-  If the delegated base has only the Cardinal process, Cardinal first moves
-  itself to a `cardinal-manager` child, verifies the move, enables only the
-  required controllers (`pids` always; `memory`/`cpu` only for requested
-  limits), and creates per-container leaves under `<base>/cardinal/<id>`.
-  Missing controllers, shared cgroups, failed writes or failed verification
-  abort the start.
+- It never enables controllers in a cgroup that contains unrelated processes
+  and rejects a shared base even when controllers are already enabled. If the
+  delegated base has only the Cardinal process, Cardinal first moves itself to
+  a `cardinal-manager` child, verifies the move, enables only the required
+  controllers (`pids` always; `memory`/`cpu` only for requested limits), and
+  creates per-container leaves under `<base>/cardinal/<id>`. Missing
+  controllers, shared cgroups, failed writes or failed verification abort the
+  start. The container leaf is configured before init is released from the
+  user namespace gate, so a child cannot fork outside the configured cgroup.
 - Limits (`memory.max`, `cpu.max`, `pids.max`) and PID attachment are
   verified; cleanup kills remaining processes and removes only the container
   leaf. The manager cgroup stays for the Cardinal process lifetime.

@@ -151,9 +151,10 @@ setup themselves need syscalls that the default profile denies.
   (`internal/container/cgroup_delegation.go`). It never writes to unrelated
   cgroups. If required controllers are not enabled in the delegated base and
   Cardinal is its only member, Cardinal moves itself into a
-  `cardinal-manager` child before enabling controllers; if other processes
-  share the cgroup, the start fails closed with a `systemd-run --user --scope
-  -p Delegate=yes` / service `Delegate=yes` hint. Container leaves live under
+  `cardinal-manager` child before enabling controllers. If any other process
+  shares the cgroup, the start fails closed even when controllers are already
+  enabled; the error includes a `systemd-run --user --scope -p Delegate=yes` /
+  service `Delegate=yes` hint. Container leaves live under
   `<delegated-base>/cardinal/<id>`; `pids` is always required, `memory`/`cpu`
   are required only when limits are requested.
 - Cgroup setup is fail-closed: a missing cgroup v2, a missing controller, a
@@ -161,7 +162,10 @@ setup themselves need syscalls that the default profile denies.
   not attach aborts the start (`setupContainerCgroup` /
   `setupContainerResources`). Delegated controllers and the manager child are
   prepared before `unshare` is spawned, so `unshare` and helper processes
-  inherit the manager cgroup and the delegated base stays empty.
+  inherit the manager cgroup and the delegated base stays empty. For rootless
+  starts, the container leaf is configured while init is still blocked on the
+  user namespace gate; init is released only after limits and PID attachment
+  are verified, so children cannot start outside the container cgroup.
 - Cleanup kills remaining cgroup processes before removing the per-container
   cgroup leaf; the delegated base and manager cgroup are not removed.
 

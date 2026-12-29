@@ -37,7 +37,8 @@ Rootful cgroup setup keeps using `/sys/fs/cgroup/cardinal/<id>` unchanged.
 - Create and configure `<base>/cardinal/<id>` leaves; verify limits and PID
   attachment; remove only the container leaf on cleanup.
 - Prepare the delegated base before spawning `unshare`/helpers in
-  `startInternal`.
+  `startInternal`; configure the container leaf before releasing rootless init
+  from the user namespace gate.
 - Report delegated readiness in `cardinal doctor` and `CheckRootlessPrereqs`.
 - Add pure unit tests (`internal/cgroupv2`) and Linux tests with fake cgroupfs
   plus one delegated-kernel integration test (NOT RUN on Windows).
@@ -55,9 +56,9 @@ Rootful cgroup setup keeps using `/sys/fs/cgroup/cardinal/<id>` unchanged.
 | Claim | Evidence (file, test, command) | Fact label |
 |---|---|---|
 | Rootful setup stays on `/sys/fs/cgroup/cardinal/<id>` with the same checks | `internal/container/cgroup.go` `setupContainerCgroup` rootful branch; shared leaf helper `configureContainerCgroupLeaf` | `Implemented` (cross-built only) |
-| Rootless discovery and fail-closed planning are pure and unit-tested | `internal/cgroupv2/cgroup.go`, `internal/cgroupv2/cgroup_test.go`; `go test ./internal/cgroupv2 -count=1` passed | `Implemented` |
+| Rootless discovery and fail-closed planning are pure and unit-tested | `internal/cgroupv2/cgroup.go`, `internal/cgroupv2/cgroup_test.go`; `go test ./internal/cgroupv2 -count=1` passed; shared cgroup rejected with and without enabled controllers | `Implemented` |
 | Delegated base validation, self-move, controller enable and leaves are implemented | `internal/container/cgroup_delegation.go`; `internal/container/cgroup.go` rootless branch; Linux tests compile with `GOOS=linux go test -c ./internal/container` | `Implemented` (Linux runtime NOT RUN) |
-| Delegated preparation runs before `unshare`/helpers spawn | `internal/container/start.go` `startInternal` after `loadRootlessMappingPlan` | `Implemented` (cross-built only) |
+| Delegated preparation runs before `unshare`/helpers spawn and leaf setup before init release | `internal/container/start.go` `startInternal`; `setupContainerCgroupResources` before `releaseUserns`, `setupContainerNetworkResources` after network handshake | `Implemented` (cross-built only) |
 | `doctor` and prerequisites report delegated readiness | `cmd/doctor.go` `checkRootlessCgroup`; `internal/container/rootless.go` `CheckRootlessPrereqs` | `Implemented` (cross-built only) |
 | Full rootless start remains blocked | R3 storage, R5 networking, T-17 init mounts remain unimplemented | `Blocked` |
 
@@ -90,7 +91,7 @@ Rootful cgroup setup keeps using `/sys/fs/cgroup/cardinal/<id>` unchanged.
 | Check | Command | Expected | Actual |
 |---|---|---|---|
 | Format | `gofmt -l <changed Go files>` | no output | no output, exit 0 |
-| Unit tests | `go test ./internal/cgroupv2 ./internal/network/... -count=1` | pass | both packages `ok`, exit 0 |
+| Unit tests | `go test ./internal/cgroupv2 ./internal/network/... -count=1` | pass | both packages `ok`, exit 0 (re-run after review fixes) |
 | Cross-build (Windows host) | `GOOS=linux GOARCH=amd64 go build ./...` | pass | exit 0 |
 | Cross-vet | `GOOS=linux GOARCH=amd64 go vet ./...` | pass | exit 0, no output |
 | Linux container tests compile | `GOOS=linux GOARCH=amd64 go test -c ./internal/container -o <tmp>` | exit 0 | exit 0 (binary not run) |
@@ -98,6 +99,21 @@ Rootful cgroup setup keeps using `/sys/fs/cgroup/cardinal/<id>` unchanged.
 | Docs version | `sh scripts/sync-docs-version.sh --check` | synchronized | `Documentation version markers are synchronized to 2.5.1`, exit 0 |
 | Docs links | `python3 scripts/check-docs-links.py` | all resolve | `checked 281 local links, all targets resolve`, exit 0 |
 | Audit | `sh scripts/audit.sh` | `FAIL: 0` | `WARN: 2, FAIL: 0`, exit 0 (pre-existing warnings) |
+
+## Review fixes (2026-12-29)
+
+- Shared delegated cgroup is rejected even when controllers are already
+  enabled (`PlanControllerEnable`); probe reports `blocked`.
+- Rootless start no longer releases init before cgroup leaf setup. The leaf
+  is configured while init is blocked on the user namespace gate; network
+  setup still runs after the network handshake. Rootful call order is
+  unchanged.
+- `configureContainerCgroupLeaf` moved back to `cgroup.go` next to the
+  rootful setup; `internal/container/cgroup_delegation.go` keeps only
+  delegation logic. Rootful setup diff is limited to calling the shared leaf
+  helper.
+- Added tests for shared-enabled cgroup, no-limits leaf, leaf-only cleanup and
+  duplicate-self planning.
 
 ## Open questions
 
@@ -116,5 +132,4 @@ Rootful cgroup setup keeps using `/sys/fs/cgroup/cardinal/<id>` unchanged.
       fail-closed cases (compiled, NOT RUN on Windows).
 - [x] Documentation and both language mirrors are updated if user-facing.
 - [x] `known-issues.md` is updated for newly found or fixed drift.
-- [ ] Handoff records exact results, including failures (written; final commit
-      hash to be filled by handoff).
+- [x] Handoff records exact results, including failures.

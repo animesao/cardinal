@@ -148,11 +148,19 @@ func TestPlanControllerEnable(t *testing.T) {
 	if err != nil || !action.MoveSelf || !reflect.DeepEqual(action.Missing, []string{"cpu"}) {
 		t.Fatalf("self action = %#v, %v", action, err)
 	}
-	// Other processes: fail closed.
+	// Other processes: fail closed, also when controllers are already enabled.
 	for _, procs := range [][]int{{200}, {100, 200}} {
 		if _, err := PlanControllerEnable(procs, 100, nil, []string{"pids"}); err == nil {
 			t.Fatalf("expected error for other processes %v", procs)
 		}
+		if _, err := PlanControllerEnable(procs, 100, []string{"pids"}, []string{"pids"}); err == nil {
+			t.Fatalf("expected shared-cgroup error with enabled controllers for %v", procs)
+		}
+	}
+	// Duplicate self entries still mean only the current process is present.
+	action, err = PlanControllerEnable([]int{100, 100}, 100, nil, []string{"pids"})
+	if err != nil || !action.MoveSelf {
+		t.Fatalf("duplicate self action = %#v, %v", action, err)
 	}
 	// Missing required only; already enabled controllers are not requested.
 	action, err = PlanControllerEnable(nil, 100, []string{"cpu"}, []string{"cpu", "memory"})

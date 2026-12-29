@@ -243,6 +243,7 @@ func (c *Container) startInternal() error {
 	}
 
 	childPID := 0
+	cgroupConfigured := false
 	if usernsHandshake {
 		if err := awaitUsernsReady(usernsReadyR); err != nil {
 			c.abortStart(cmd)
@@ -261,6 +262,16 @@ func (c *Container) startInternal() error {
 			c.abortStart(cmd)
 			return fmt.Errorf("rootless user namespace mapping failed: %w", err)
 		}
+		// Configure the container cgroup while init is still blocked on the
+		// user namespace gate. Releasing init first would let it fork
+		// children outside the container cgroup when there is no network
+		// handshake (for example --network none).
+		if err := c.setupContainerCgroupResources(childPID); err != nil {
+			_ = releaseUserns(usernsGoW, false)
+			c.abortStart(cmd)
+			return fmt.Errorf("configure container resources: %w", err)
+		}
+		cgroupConfigured = true
 		if err := releaseUserns(usernsGoW, true); err != nil {
 			c.abortStart(cmd)
 			return fmt.Errorf("release container init after user namespace mapping: %w", err)
@@ -284,12 +295,18 @@ func (c *Container) startInternal() error {
 		c.abortStart(cmd)
 		return fmt.Errorf("could not determine the container init process")
 	}
-	if err := c.setupContainerResources(childPID); err != nil {
+	var resourceErr error
+	if cgroupConfigured {
+		resourceErr = c.setupContainerNetworkResources(childPID)
+	} else {
+		resourceErr = c.setupContainerResources(childPID)
+	}
+	if resourceErr != nil {
 		if networkHandshake {
 			_ = releaseInitNetwork(networkGoW, false)
 		}
 		c.abortStart(cmd)
-		return fmt.Errorf("configure container resources: %w", err)
+		return fmt.Errorf("configure container resources: %w", resourceErr)
 	}
 	// Install isolation before releasing the init process. A requested
 	// isolation guarantee must never degrade to a warning after startup.
@@ -710,13 +727,23 @@ func isContainerInitCommandline(cmdline []byte, containerID string) bool {
 	return len(args) >= 3 && args[1] == "init" && args[2] == containerID
 }
 
-func (c *Container) setupContainerResources(childPID int) error {
+func (c *Container) setupContainerCgroupResources(childPID int) error {
 	cpath, err := setupContainerCgroup(c.ID, childPID, c.MemoryLimit, c.CPUCount)
 	if err != nil {
 		return fmt.Errorf("cgroup setup: %w", err)
 	}
 	c.CgroupPath = cpath
+	return nil
+}
 
+func (c *Container) setupContainerResources(childPID int) error {
+	if err := c.setupContainerCgroupResources(childPID); err != nil {
+		return err
+	}
+	return c.setupContainerNetworkResources(childPID)
+}
+
+func (c *Container) setupContainerNetworkResources(childPID int) error {
 	if c.NeedsNetwork() && runtime.GOOS == "linux" {
 		if IsRootless() {
 			if c.NetworkMode != "" && c.NetworkMode != "bridge" && c.NetworkMode != "host" && c.NetworkMode != "none" {

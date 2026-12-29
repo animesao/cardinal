@@ -167,9 +167,21 @@ type EnableAction struct {
 // PlanControllerEnable decides whether controllers can be enabled in a
 // delegated cgroup. A cgroup with processes cannot enable domain controllers
 // on its subtree; when the only member is the current process, Cardinal moves
-// itself to a dedicated child first. Any other member makes the cgroup unsafe
-// to change, so the operation fails closed.
+// itself to a dedicated child first. Any other member makes the cgroup shared,
+// so the operation fails closed even when controllers are already enabled.
 func PlanControllerEnable(procs []int, selfPID int, enabled, required []string) (EnableAction, error) {
+	var others []int
+	for _, pid := range procs {
+		if pid != selfPID {
+			others = append(others, pid)
+		}
+	}
+	if len(others) > 0 {
+		if missing := MissingControllers(enabled, required); len(missing) > 0 {
+			return EnableAction{}, fmt.Errorf("delegated cgroup contains other processes %v; cannot enable controllers %v without affecting unrelated processes; run cardinal in a dedicated delegated scope/service", others, missing)
+		}
+		return EnableAction{}, fmt.Errorf("delegated cgroup contains other processes %v; refusing to manage a shared cgroup; run cardinal in a dedicated delegated scope/service", others)
+	}
 	missing := MissingControllers(enabled, required)
 	if len(missing) == 0 {
 		return EnableAction{}, nil
@@ -177,18 +189,5 @@ func PlanControllerEnable(procs []int, selfPID int, enabled, required []string) 
 	if len(procs) == 0 {
 		return EnableAction{Missing: missing}, nil
 	}
-	if len(procs) == 1 && procs[0] == selfPID {
-		return EnableAction{Missing: missing, MoveSelf: true}, nil
-	}
-	var others []int
-	for _, pid := range procs {
-		if pid != selfPID {
-			others = append(others, pid)
-		}
-	}
-	if len(others) == 0 {
-		// Duplicate self entries cannot occur in cgroup.procs; fail closed.
-		others = procs
-	}
-	return EnableAction{}, fmt.Errorf("delegated cgroup contains other processes %v; cannot enable controllers %v without affecting unrelated processes; run cardinal in a dedicated delegated scope/service", others, missing)
+	return EnableAction{Missing: missing, MoveSelf: true}, nil
 }

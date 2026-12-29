@@ -14,16 +14,13 @@ import (
 )
 
 type fakeCgroupEnv struct {
-	root        string
-	base        string
-	procFile    string
-	writeCalls  int
-	moveCalls   int
-	oldRoot     string
-	oldProc     string
-	oldMove     func(int, string) error
-	oldWrite    func(string, []string) error
-	oldStateSet bool
+	base       string
+	writeCalls int
+	moveCalls  int
+	oldRoot    string
+	oldProc    string
+	oldMove    func(int, string) error
+	oldWrite   func(string, []string) error
 }
 
 func setupFakeCgroupEnv(t *testing.T, relPath string, baseFiles map[string]string) *fakeCgroupEnv {
@@ -46,9 +43,7 @@ func setupFakeCgroupEnv(t *testing.T, relPath string, baseFiles map[string]strin
 		t.Fatalf("write fake proc cgroup: %v", err)
 	}
 	env := &fakeCgroupEnv{
-		root:     root,
 		base:     base,
-		procFile: procFile,
 		oldRoot:  cgroupMountRoot,
 		oldProc:  procSelfCgroupPath,
 		oldMove:  cgroupMoveProcessTo,
@@ -91,10 +86,6 @@ func setupFakeCgroupEnv(t *testing.T, relPath string, baseFiles map[string]strin
 }
 
 func (env *fakeCgroupEnv) restore() {
-	if env.oldStateSet {
-		return
-	}
-	env.oldStateSet = true
 	cgroupMountRoot = env.oldRoot
 	procSelfCgroupPath = env.oldProc
 	cgroupMoveProcessTo = env.oldMove
@@ -230,7 +221,6 @@ func TestProbeRootlessCgroupDelegationStatuses(t *testing.T) {
 	if status != RootlessCgroupAvailable {
 		t.Fatalf("status = %s (%s), want available", status, detail)
 	}
-	_ = detail
 
 	// Reset to a cgroup with other processes and missing controllers: blocked.
 	resetRootlessCgroupStateForTest()
@@ -242,6 +232,18 @@ func TestProbeRootlessCgroupDelegationStatuses(t *testing.T) {
 	status, detail = ProbeRootlessCgroupDelegation()
 	if status != RootlessCgroupBlocked {
 		t.Fatalf("status = %s (%s), want blocked", status, detail)
+	}
+
+	// Shared cgroup with controllers already enabled is still blocked.
+	resetRootlessCgroupStateForTest()
+	_ = setupFakeCgroupEnv(t, "/shared-enabled.scope", map[string]string{
+		"cgroup.controllers":     "cpu memory pids io\n",
+		"cgroup.subtree_control": "pids\n",
+		"cgroup.procs":           strconv.Itoa(os.Getpid()+100000) + "\n",
+	})
+	status, detail = ProbeRootlessCgroupDelegation()
+	if status != RootlessCgroupBlocked {
+		t.Fatalf("status = %s (%s), want blocked for shared enabled cgroup", status, detail)
 	}
 
 	// Missing pids controller.
@@ -369,6 +371,21 @@ func TestSetupRootlessContainerCgroupAppliesLimits(t *testing.T) {
 	check("pids.max", strconv.Itoa(defaultPIDsLimit))
 	check("cgroup.procs", strconv.Itoa(pid))
 
+	// No-limits start only writes the default PID limit and PID attachment.
+	noLimitPath, err := setupRootlessContainerCgroup(parent, "nolimit", pid, 0, 0)
+	if err != nil {
+		t.Fatalf("setupRootlessContainerCgroup no limits: %v", err)
+	}
+	pidsData, err := os.ReadFile(filepath.Join(noLimitPath, "pids.max"))
+	if err != nil || strings.TrimSpace(string(pidsData)) != strconv.Itoa(defaultPIDsLimit) {
+		t.Fatalf("no-limits pids.max = %q, %v", pidsData, err)
+	}
+	for _, name := range []string{"memory.max", "cpu.max"} {
+		if _, err := os.Stat(filepath.Join(noLimitPath, name)); !os.IsNotExist(err) {
+			t.Fatalf("no-limits leaf unexpectedly wrote %s: %v", name, err)
+		}
+	}
+
 	// Invalid container IDs must not escape the delegated parent.
 	if _, err := setupRootlessContainerCgroup(parent, "../escape", pid, 0, 0); err == nil {
 		t.Fatal("expected invalid container cgroup id error")
@@ -387,5 +404,25 @@ func TestSetupRootlessContainerCgroupAppliesLimits(t *testing.T) {
 	}
 	if _, err := os.Stat(occupied); err != nil {
 		t.Fatalf("occupied cgroup was removed: %v", err)
+	}
+}
+
+func TestCleanupRootlessContainerCgroupRemovesOnlyLeaf(t *testing.T) {
+	parent := t.TempDir()
+	leaf := filepath.Join(parent, "leaf123")
+	if err := os.MkdirAll(leaf, 0755); err != nil {
+		t.Fatalf("mkdir leaf: %v", err)
+	}
+	for _, name := range []string{"cgroup.procs", "memory.max", "pids.max"} {
+		if err := os.WriteFile(filepath.Join(leaf, name), []byte(""), 0644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	cleanupContainerCgroup("leaf123", leaf)
+	if _, err := os.Stat(leaf); !os.IsNotExist(err) {
+		t.Fatalf("leaf cgroup was not removed: %v", err)
+	}
+	if _, err := os.Stat(parent); err != nil {
+		t.Fatalf("parent cgroup was removed: %v", err)
 	}
 }
