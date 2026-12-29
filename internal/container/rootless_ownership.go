@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"cardinal/internal/userns"
@@ -369,8 +370,13 @@ func applyRestoreOwnershipInsideNamespace(changes []RestoreOwnership) error {
 		return err
 	}
 	for _, change := range changes {
+		info, _ := os.Lstat(change.Path)
+		fileOwner := "?"
+		if info != nil {
+			fileOwner = fmt.Sprintf("%d:%d", info.Sys().(*syscall.Stat_t).Uid, info.Sys().(*syscall.Stat_t).Gid)
+		}
 		if err := os.Lchown(change.Path, int(change.UID), int(change.GID)); err != nil {
-			return fmt.Errorf("chown %s: %w (euid=%d uid_map=%s cap_eff=%s)", change.Path, err, os.Geteuid(), strings.TrimSpace(string(mustReadFile("/proc/self/uid_map"))), strings.TrimSpace(capEffLine()))
+			return fmt.Errorf("chown %s: %w (euid=%d file=%s uid_map=%s gid_map=%s cap_eff=%s)", change.Path, err, os.Geteuid(), fileOwner, strings.TrimSpace(string(mustReadFile("/proc/self/uid_map"))), strings.TrimSpace(string(mustReadFile("/proc/self/gid_map"))), strings.TrimSpace(capEffLine()))
 		}
 		if !change.Symlink && change.Mode != 0 {
 			if err := os.Chmod(change.Path, os.FileMode(change.Mode)); err != nil {
