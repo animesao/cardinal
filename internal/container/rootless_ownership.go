@@ -373,7 +373,9 @@ func applyRestoreOwnershipInsideNamespace(changes []RestoreOwnership) error {
 		info, _ := os.Lstat(change.Path)
 		fileOwner := "?"
 		if info != nil {
-			fileOwner = fmt.Sprintf("%d:%d", info.Sys().(*syscall.Stat_t).Uid, info.Sys().(*syscall.Stat_t).Gid)
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				fileOwner = fmt.Sprintf("%d:%d", st.Uid, st.Gid)
+			}
 		}
 		if err := os.Lchown(change.Path, int(change.UID), int(change.GID)); err != nil {
 			return fmt.Errorf("chown %s: %w (euid=%d file=%s uid_map=%s gid_map=%s cap_eff=%s)", change.Path, err, os.Geteuid(), fileOwner, strings.TrimSpace(string(mustReadFile("/proc/self/uid_map"))), strings.TrimSpace(string(mustReadFile("/proc/self/gid_map"))), strings.TrimSpace(capEffLine()))

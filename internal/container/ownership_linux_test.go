@@ -3,6 +3,7 @@
 package container
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,10 +116,12 @@ func TestRootlessRestoreOwnershipRoundTrip(t *testing.T) {
 		if strings.Contains(err.Error(), "operation not permitted") &&
 			strings.Contains(err.Error(), "euid=0") &&
 			strings.Contains(err.Error(), "cap_eff=000001ffffffffff") {
+			fmt.Fprintf(os.Stderr, "SKIP TestRootlessRestoreOwnershipRoundTrip: %v\n", err)
 			t.Skipf("rootless chown to subordinate IDs denied by kernel/policy despite mapped userns caps: %v", err)
 		}
 		t.Fatalf("ApplyRestoreOwnership: %v", err)
 	}
+	fmt.Fprintf(os.Stderr, "PASS TestRootlessRestoreOwnershipRoundTrip: chown succeeded\n")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
