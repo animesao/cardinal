@@ -105,7 +105,7 @@ func checkContainerUserNamespace() diagnostic {
 		return diagnostic{
 			name:   "container user namespace",
 			status: diagnosticWarn,
-			detail: "rootless starts use a mapped user namespace (R1), delegated cgroups v2 (R4), user-namespace-aware init mounts (T-17) and ownership translation (R2, Linux verification pending); storage selection and networking are still pending (R3/R5)",
+			detail: "rootless starts map container root to the invoking host user, not host UID 0, and require --user UID:GID to be covered by subordinate IDs; user namespaces (R1), delegated cgroups v2 (R4), init mounts (T-17) and ownership translation (R2, Linux verification pending) are implemented; storage and networking are still pending (R3/R5)",
 		}
 	}
 	return diagnostic{

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"cardinal/internal/userns"
@@ -20,6 +21,7 @@ import (
 
 const (
 	usernsOwnershipHelperArg      = "--cardinal-userns-ownership-helper"
+	usernsOwnershipHelperInnerArg = "--cardinal-userns-ownership-helper-inner"
 	maxRestoreOwnershipManifest   = 64 << 20
 	usernsOwnershipHelperTimeout  = 10 * time.Minute
 	rootlessOwnershipHelperBinary = "unshare"
@@ -387,6 +389,24 @@ func runUsernsOwnershipHelper() error {
 	if err := waitForUserNamespaceSetup(); err != nil {
 		return err
 	}
+	// The helper process was exec'd before the parent wrote the UID/GID maps,
+	// so that exec ran with an unmapped identity and cleared capabilities.
+	// Re-exec now that container ID 0 is mapped to the invoking host user to
+	// regain capabilities in the user namespace (needed for chown to subuids).
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve ownership helper executable: %w", err)
+	}
+	if err := syscall.Exec(exe, []string{exe, usernsOwnershipHelperInnerArg}, os.Environ()); err != nil {
+		return fmt.Errorf("re-exec ownership helper as mapped root: %w", err)
+	}
+	return nil
+}
+
+func runUsernsOwnershipHelperInner() error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("ownership helper is not uid 0 inside the user namespace (got %d)", os.Geteuid())
+	}
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxRestoreOwnershipManifest+1))
 	if err != nil {
 		return fmt.Errorf("read ownership manifest: %w", err)
@@ -404,10 +424,19 @@ func runUsernsOwnershipHelper() error {
 // UsernsOwnershipHelperMain handles the internal helper process mode. It
 // returns -1 for normal CLI invocations.
 func UsernsOwnershipHelperMain(args []string) int {
-	if len(args) != 2 || args[1] != usernsOwnershipHelperArg {
+	if len(args) != 2 {
 		return -1
 	}
-	if err := runUsernsOwnershipHelper(); err != nil {
+	var err error
+	switch args[1] {
+	case usernsOwnershipHelperArg:
+		err = runUsernsOwnershipHelper()
+	case usernsOwnershipHelperInnerArg:
+		err = runUsernsOwnershipHelperInner()
+	default:
+		return -1
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "ownership-helper: %v\n", err)
 		return 1
 	}
