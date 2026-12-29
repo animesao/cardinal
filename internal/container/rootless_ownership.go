@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"cardinal/internal/userns"
@@ -371,7 +370,7 @@ func applyRestoreOwnershipInsideNamespace(changes []RestoreOwnership) error {
 	}
 	for _, change := range changes {
 		if err := os.Lchown(change.Path, int(change.UID), int(change.GID)); err != nil {
-			return fmt.Errorf("chown %s: %w", change.Path, err)
+			return fmt.Errorf("chown %s: %w (euid=%d uid_map=%s cap_eff=%s)", change.Path, err, os.Geteuid(), strings.TrimSpace(string(mustReadFile("/proc/self/uid_map"))), strings.TrimSpace(capEffLine()))
 		}
 		if !change.Symlink && change.Mode != 0 {
 			if err := os.Chmod(change.Path, os.FileMode(change.Mode)); err != nil {
@@ -389,16 +388,30 @@ func runUsernsOwnershipHelper() error {
 	if err := waitForUserNamespaceSetup(); err != nil {
 		return err
 	}
-	// The helper process was exec'd before the parent wrote the UID/GID maps,
-	// so that exec ran with an unmapped identity and cleared capabilities.
-	// Re-exec now that container ID 0 is mapped to the invoking host user to
-	// regain capabilities in the user namespace (needed for chown to subuids).
+	// This process was exec'd before the parent wrote UID/GID maps, so execve
+	// cleared capabilities. After mapping, a fresh exec gets full userns caps.
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve ownership helper executable: %w", err)
 	}
-	if err := syscall.Exec(exe, []string{exe, usernsOwnershipHelperInnerArg}, os.Environ()); err != nil {
-		return fmt.Errorf("re-exec ownership helper as mapped root: %w", err)
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxRestoreOwnershipManifest+1))
+	if err != nil {
+		return fmt.Errorf("read ownership manifest: %w", err)
+	}
+	if len(data) > maxRestoreOwnershipManifest {
+		return fmt.Errorf("ownership manifest exceeds %d bytes", maxRestoreOwnershipManifest)
+	}
+	cmd := exec.Command(exe, usernsOwnershipHelperInnerArg)
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout = os.Stdout
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("%s", msg)
 	}
 	return nil
 }
@@ -419,6 +432,24 @@ func runUsernsOwnershipHelperInner() error {
 		return fmt.Errorf("parse ownership manifest: %w", err)
 	}
 	return applyRestoreOwnershipInsideNamespace(changes)
+}
+
+func capEffLine() string {
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return "?"
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "CapEff:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "CapEff:"))
+		}
+	}
+	return "?"
+}
+
+func mustReadFile(path string) []byte {
+	data, _ := os.ReadFile(path)
+	return data
 }
 
 // UsernsOwnershipHelperMain handles the internal helper process mode. It
