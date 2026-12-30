@@ -5,6 +5,71 @@
 
 ## Unreleased
 
+## 2.6.0 (2026-12-30)
+
+### Added
+
+- **Rootless user namespace foundation (R1).** An unprivileged start now creates
+  a user namespace together with the other namespaces, builds a validated
+  multi-range mapping plan from `/etc/subuid` and `/etc/subgid`, applies it with
+  `newuidmap`/`newgidmap` (argument arrays, no shell), denies `setgroups`,
+  reads back and verifies every extent, and blocks container init on a pipe
+  gate until verification succeeds. Missing helpers, rejected mappings and
+  handshake failures abort the start and reap the child; there is no single-ID
+  fallback. Rootful namespace arguments are unchanged.
+- **Rootless UID/GID ownership translation (R2).** New pure translation
+  helpers (`internal/userns`) map container IDs to host IDs and back, fail
+  closed on unmapped IDs, and refuse a single-ID map for a non-root image or
+  `--user`. Image `USER` is copied into container state; named volumes and
+  secrets are chowned inside the user namespace; bind mounts are never
+  chowned; backups store container-relative ownership and restore applies it
+  through a mapped user-namespace helper. Running-container exec profiles are
+  validated against the container maps.
+- **Rootless delegated cgroup v2 (R4).** A non-root start discovers the
+  caller's delegated cgroup v2 base, validates writability, moves itself to a
+  manager leaf when the base is otherwise empty, enables only the required
+  controllers (`pids`, plus `memory`/`cpu` for requested limits), creates
+  per-container leaves, and verifies limits and PID attachment. Missing
+  delegation, controllers, shared cgroups or failed writes abort the start.
+  Rootful cgroup setup is unchanged.
+- **User-namespace-aware init mounts (T-17).** Rootless init prepares a
+  minimal tmpfs `/dev` with bind-mounted host pseudo-devices before
+  `pivot_root`, never mounts or prunes `devtmpfs`, mounts `proc`, required
+  `sysfs` (fail closed) and a new `devpts` instance, and applies `/dev/shm`
+  and `/dev/mqueue` limits with direct syscalls. Rootful init keeps its
+  existing mount sequence.
+- **`cardinal doctor` probes.** Rootless preflight now runs a real user
+  namespace mapping probe and a delegated cgroup v2 probe, reporting
+  OK/WARN/FAIL/UNSUPPORTED with actionable text instead of presence checks.
+
+### Security
+
+- Rootless storage no longer falls back to `sudo cardinal helper-mount`; a
+  missing `fuse-overlayfs` uses the vfs copy driver only, so a rootless start
+  cannot silently acquire host root.
+- `setgroups` is denied inside rootless user namespaces; mapping helpers are
+  invoked with resolved absolute paths, a bounded timeout and a reduced `PATH`.
+
+### Fixed
+
+- Rootless restore ownership retries `chown` through a child process exec'd
+  after UID/GID mapping, so it regains user-namespace capabilities, and chown
+  errors now report file ownership and the active UID/GID maps.
+- Non-root `cardinal doctor` detail is actionable and the backup test archive
+  close error is checked.
+
+### Notes
+
+- **Rootless mode is still not functional end-to-end.** Rootless storage
+  selection (R3) and userspace networking (R5) are not implemented, so
+  `cardinal run` as a normal user still fails. Use `sudo cardinal ...`.
+- R1/R2/R4/T-17 were implemented and cross-built on a Windows workspace;
+  Linux kernel execution and the rootless verification matrix are still
+  pending. See `docs/plans/rootless-runtime-3.0.md` and
+  `docs/status/known-issues.md` (`T-12`-`T-20`).
+- Inside a rootless user namespace `setgroups(2)` returns `EPERM`, so tools
+  that rely on supplementary groups can fail.
+
 ## 2.5.1 (2026-12-17)
 
 ### Security
@@ -916,7 +981,7 @@
 - Accept canonical and compatibility JSON field names for startup scripts.
 
 <!-- cardinal-current-release:start -->
-> Version on this branch: **v2.5.1**. Release notes below are maintained manually; on `develop` this is the next version, not yet released.
+> Version on this branch: **v2.6.0**. Release notes below are maintained manually; on `develop` this is the next version, not yet released.
 <!-- cardinal-current-release:end -->
 
 ## 1.25.3 (2026-08-17)

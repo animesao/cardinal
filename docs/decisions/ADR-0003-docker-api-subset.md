@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.5.1`
-**Project release:** `v2.5.1`
+**Documentation version:** `2.6.0`
+**Project release:** `v2.6.0`
 <!-- cardinal-version:end -->
 
 # ADR-0003: Docker-compatible HTTP subset

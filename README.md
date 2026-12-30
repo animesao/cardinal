@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.5.1`
-**Project release:** `v2.5.1`
+**Documentation version:** `2.6.0`
+**Project release:** `v2.6.0`
 <!-- cardinal-version:end -->
 
 <p align="center">
@@ -9,7 +9,7 @@
 
 <p align="center">
   <!-- cardinal-version-badge:start -->
-  <img src="https://img.shields.io/badge/version-v2.5.1-blue?style=flat-square">
+  <img src="https://img.shields.io/badge/version-v2.6.0-blue?style=flat-square">
   <!-- cardinal-version-badge:end -->
   <img src="https://img.shields.io/badge/go-1.26%2B-00ADD8?style=flat-square&logo=go">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square">
@@ -92,8 +92,8 @@ cardinal stop web && cardinal rm web
 
 | Channel | What you get | Signature check |
 |---|---|---|
-| `stable` (default) | Latest release from `main`, for example `v2.4.15` | Yes, release signatures are verified |
-| `dev` | `develop` branch built from source with a pinned Go toolchain. Updated more often, may be unstable. Binary reports `v2.5.1-dev+<sha7>` | No, builds from source |
+| `stable` (default) | Latest release from `main`, for example `v2.6.0` | Yes, release signatures are verified |
+| `dev` | `develop` branch built from source with a pinned Go toolchain. Updated more often, may be unstable. Binary reports `v2.6.0-dev+<sha7>` | No, builds from source |
 
 On Linux, `install.sh` asks for the channel when a terminal is available (press Enter for `stable`). Without a terminal, for example in CI or cron, it uses `stable`. Set the channel explicitly to skip the prompt:
 
@@ -1028,6 +1028,8 @@ cardinal update --check   # only check whether a new version is available
 ## Changelog
 
 <!-- cardinal-release:start -->
+**v2.6.0 (2026-12-30)** - Rootless runtime foundation: verified user-namespace creation with UID/GID mapping (R1), container/host ownership translation (R2), delegated cgroup v2 (R4) and user-namespace-aware init mounts (T-17); `cardinal doctor` gains real mapping and cgroup probes; the rootless `sudo helper-mount` fallback is removed. Rootless end-to-end run still needs storage (R3) and networking (R5). Latest release: **v2.6.0**.
+
 **v2.5.1 (2026-12-17)** - Security/toolchain update to Go 1.26.12; adds a Nexa package recipe and pinned Nix inputs; hardens concurrent container state writes and atomic image-layer caching. The signed Nexa catalogue still needs separate publication. Latest release: **v2.5.1**.
 
 **v2.4.15** - Security remediation release for the 2.4.14 audit (token required for `cardinal serve`, plaintext `/cluster/*` refused, registry token realm and redirect checks, audit coverage for container and image operations) and installer channels: `install.ps1 -Channel stable|dev` on Windows and `CARDINAL_CHANNEL=stable|dev` in `install.sh` on Linux (`dev` builds the `develop` branch from source). Binary versions show the branch: `v2.4.15-dev+<sha>` for develop. Known limitation: `/proc/sys` and `/sys` read-only remounts are best-effort on the GitHub-hosted runner.
