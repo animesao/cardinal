@@ -25,7 +25,7 @@ client-side `nexa install` are still required before calling it available.
 ```sh
 python3 contrib/nexa/check.py
 # On a host with Nix and network access:
-nix build 'github:animesao/cardinal/09189a45c3c8b028639803bc72c67abd7c1b2c15#cardinal'
+nix build 'github:animesao/cardinal/00051cf06b4f6e888fa06b7bf504a5521a26338e#cardinal'
 ./result/bin/cardinal version
 # On a host with Nexa:
 nexa publish validate contrib/nexa/package.toml
