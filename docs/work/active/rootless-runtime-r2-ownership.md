@@ -1,6 +1,6 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.5.1`
-**Project release:** `v2.5.1`
+**Documentation version:** `2.6.0`
+**Project release:** `v2.6.0`
 <!-- cardinal-version:end -->
 
 # Task: Cardinal Runtime 3.0 — Stage R2 UID/GID and filesystem ownership

@@ -1,19 +1,19 @@
 <!-- cardinal-version:start -->
-**Documentation version:** `2.5.1`
-**Project release:** `v2.5.1`
+**Documentation version:** `2.6.0`
+**Project release:** `v2.6.0`
 <!-- cardinal-version:end -->
 
 # Cardinal through `nexa install`
 
 `package.toml` is a Nexa **schema-1 package recipe** for `cardinal`.
-It builds Cardinal's 2.5.1 source from a pinned Git revision with the
+It builds Cardinal's 2.6.0 source from a pinned Git revision with the
 Nix-backed Nexa profile. It targets Linux x86_64 and aarch64. Unlike a native-manager variant,
 it does not depend on apt/dnf/pacman/zypper/apk/xbps/portage having Cardinal
 in their package repositories. **Nix is required** for this Nexa build path,
 including on non-NixOS distributions; Nexa alone is not enough.
 
 The recipe uses the existing repository-root `flake.nix` and its `cardinal`
-package output. The pinned revision includes the 2.5.1 candidate source plus
+package output. The pinned revision includes the 2.6.0 release source plus
 a `flake.lock` added after the release tag; it is not the tag commit itself.
 That lock pins `nixpkgs`, `flake-utils` and their dependencies. CI verifies
 Nix builds on x86_64 and aarch64 and runs `nexa publish validate` and
